@@ -21,6 +21,7 @@ import json
 import logging
 import logging.handlers
 import os
+import sys
 import time
 from typing import List, Optional
 
@@ -131,7 +132,18 @@ DEFAULT_CONFIG = {
     "pause_hold_sec": 1.5,         # long open-palm hold = pause/resume in video mode
 }
 
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+def _app_dir() -> str:
+    """Folder the app keeps its own files in.
+
+    When the app is frozen by PyInstaller (`Eidak.exe`), `__file__` points inside
+    the temporary extraction folder, so a config or log written next to it would
+    disappear when the app exits. Use the folder that holds the executable."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+CONFIG_PATH = os.path.join(_app_dir(), "config.json")
 
 # Sane ranges for numeric config keys (inclusive). A merged user value
 # outside its range is rejected by validate_config, not silently trusted.
@@ -297,7 +309,7 @@ def draw_hud(frame, mode: str, paused: bool, gesture: str, fps: float, status: s
 # --------------------------------------------------------------------------
 # Main application
 # --------------------------------------------------------------------------
-LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eidak.log")
+LOG_PATH = os.path.join(_app_dir(), "eidak.log")
 
 
 def _setup_logging() -> logging.Logger:
