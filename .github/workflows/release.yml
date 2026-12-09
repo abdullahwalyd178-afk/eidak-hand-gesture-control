@@ -4,14 +4,18 @@ on:
   push:
     tags:
       - "v*"
+  # Manual run: builds the executable and uploads it as a workflow artifact,
+  # so a build can be downloaded and inspected before a tag is cut.
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   release:
-    name: Build and draft a release
+    name: Build the Windows executable
     runs-on: windows-latest
+    timeout-minutes: 40
 
     steps:
       - name: Check out the repository
@@ -34,12 +38,40 @@ jobs:
           python test_camera.py
           python test_config.py
 
+      # --collect-all mediapipe ships MediaPipe's .tflite hand models and data
+      # files inside the exe; without them the frozen app cannot create a
+      # Hands solution even though the import succeeds.
       - name: Build the Windows executable
-        run: pyinstaller --onefile --name Eidak hand_gesture_control.py
+        run: >
+          python -m PyInstaller --clean --noconfirm --onefile --name Eidak
+          --collect-all mediapipe
+          hand_gesture_control.py
 
-      # The release is created as a DRAFT: a maintainer must test the exe on
-      # a real Windows PC with a real camera, then press "Publish release".
+      - name: Smoke test the packaged executable
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist/Eidak.exe")) { throw "PyInstaller did not create dist/Eidak.exe" }
+          & ".\dist\Eidak.exe" --help
+          if ($LASTEXITCODE -ne 0) { throw "Packaged executable failed its --help smoke test" }
+          $size = [math]::Round((Get-Item "dist/Eidak.exe").Length / 1MB, 1)
+          Write-Host "Eidak.exe built and answered --help. Size: $size MB"
+
+      - name: Upload the executable as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Eidak-windows-x64
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist/Eidak.exe
+            UserGuide-AR.pdf
+            UserGuide-EN.pdf
+            docs/Eidak-Gestures-AR-EN.png
+
+      # Tag builds create the release as a DRAFT: a maintainer tests the exe on
+      # a real Windows PC with a real camera, then presses "Publish release".
       - name: Create draft release with artifacts
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           draft: true
@@ -48,3 +80,4 @@ jobs:
             dist/Eidak.exe
             UserGuide-AR.pdf
             UserGuide-EN.pdf
+            docs/Eidak-Gestures-AR-EN.png
