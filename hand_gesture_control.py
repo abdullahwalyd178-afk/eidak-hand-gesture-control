@@ -11,7 +11,7 @@ video players (play/pause, seek, volume, speed, fullscreen, close).
 Everything runs locally and offline. No video ever leaves the PC.
 
 Tested target: Windows 10/11 with a built-in or USB webcam.
-Requires Python 3.9 - 3.12.
+Requires Python 3.9 - 3.14.
 """
 
 from __future__ import annotations
@@ -64,6 +64,7 @@ from camera import (
     BLACK_FRAMES,
     PRIVACY_HINT,
 )
+from mediapipe_tasks_backend import HandLandmarkerBackend, draw_hand_landmarks
 from gestures import (
     WRIST,
     THUMB_CMC, THUMB_MCP, THUMB_IP, THUMB_TIP,
@@ -98,6 +99,7 @@ DEFAULT_CONFIG = {
     "frame_height": 480,
     "max_num_hands": 1,
     "detection_confidence": 0.65,
+    "presence_confidence": 0.65,
     "tracking_confidence": 0.55,
     "smoothing": 0.35,             # 0..1, higher = steadier cursor
     # Media keys only fire when a window whose title contains one of these
@@ -154,6 +156,7 @@ _CONFIG_RANGES = {
     "frame_height": (120, 2160),
     "max_num_hands": (1, 4),
     "detection_confidence": (0.0, 1.0),
+    "presence_confidence": (0.0, 1.0),
     "tracking_confidence": (0.0, 1.0),
     "smoothing": (0.0, 1.0),
     "sensitivity": (0.1, 10.0),
@@ -380,15 +383,7 @@ def run(cfg: dict) -> int:
         sink = PyAutoSink()
         pipeline = GesturePipeline(cfg)
         dispatcher = Dispatcher(sink, cfg)
-        hands = mp.solutions.hands.Hands(
-            static_image_mode=False,
-            max_num_hands=int(cfg["max_num_hands"]),
-            min_detection_confidence=float(cfg["detection_confidence"]),
-            min_tracking_confidence=float(cfg["tracking_confidence"]),
-            model_complexity=0,  # lighter model: roughly halves CPU per frame (item 15)
-        )
-        drawing = mp.solutions.drawing_utils
-        styles = mp.solutions.drawing_styles
+        hands = HandLandmarkerBackend(cfg)
         window = "Eidak - Hand Gesture PC Control"
         cv2.namedWindow(window, cv2.WINDOW_NORMAL)
     except Exception as exc:
@@ -479,22 +474,11 @@ def run(cfg: dict) -> int:
 
             try:
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                rgb.flags.writeable = False
-                results = hands.process(rgb)
-
-                lm = None
-                if results.multi_hand_landmarks:
-                    lm = [(p.x, p.y, p.z) for p in results.multi_hand_landmarks[0].landmark]
-                    if cfg.get("show_landmarks", True):
-                        drawing.draw_landmarks(
-                            frame,
-                            results.multi_hand_landmarks[0],
-                            mp.solutions.hands.HAND_CONNECTIONS,
-                            styles.get_default_hand_landmarks_style(),
-                            styles.get_default_hand_connections_style(),
-                        )
-
                 now = time.time()
+                lm = hands.process(rgb, int(now * 1000))
+                if lm and cfg.get("show_landmarks", True):
+                    draw_hand_landmarks(frame, lm, cv2)
+
                 state, events = pipeline.process(lm, now)
                 if state.found:
                     idle_since = now

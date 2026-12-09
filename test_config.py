@@ -55,6 +55,9 @@ def test_out_of_range_falls_back():
     out = validated(detection_confidence=2.0)
     check("confidence above 1 falls back",
           out["detection_confidence"] == hgc.DEFAULT_CONFIG["detection_confidence"])
+    out = validated(presence_confidence=-0.1)
+    check("presence confidence below 0 falls back",
+          out["presence_confidence"] == hgc.DEFAULT_CONFIG["presence_confidence"])
     out = validated(frame_width=10)
     check("tiny frame_width falls back", out["frame_width"] == hgc.DEFAULT_CONFIG["frame_width"])
     out = validated(control_margin=0.75)
@@ -66,13 +69,14 @@ def test_out_of_range_falls_back():
 
 def test_valid_custom_values_kept():
     out = validated(sensitivity=2.0, camera_index=2, start_mode="media",
-                    show_landmarks=False, frame_width=1280,
+                    show_landmarks=False, frame_width=1280, presence_confidence=0.8,
                     media_window_allowlist=["vlc"], last_camera={"index": 1, "backend": 700})
     check("valid sensitivity kept", out["sensitivity"] == 2.0)
     check("valid camera_index kept", out["camera_index"] == 2)
     check("valid start_mode kept", out["start_mode"] == "media")
     check("valid bool kept", out["show_landmarks"] is False)
     check("valid frame_width kept", out["frame_width"] == 1280)
+    check("valid presence confidence kept", out["presence_confidence"] == 0.8)
     check("valid allowlist kept", out["media_window_allowlist"] == ["vlc"])
     check("valid last_camera kept", out["last_camera"] == {"index": 1, "backend": 700})
     out = validated(media_window_allowlist=[])
