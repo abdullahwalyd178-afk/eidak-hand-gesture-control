@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1080">
+<title>Eidak | إيدك — gesture cheat sheet / ورقة الإيماءات</title>
+<style>
+  @page { size: 1080px 1920px; margin: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1080px; height: 1920px; background: #fff; color: #1c1c1c;
+    font-family: "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif;
+  }
+  .page { width: 1080px; height: 1920px; padding: 0 40px; display: flex; flex-direction: column; }
+  header {
+    margin: 0 -40px; padding: 26px 44px 22px; background: #123f6d; color: #fff;
+    display: flex; align-items: flex-start; justify-content: space-between;
+  }
+  header .brand { text-align: left; direction: ltr; }
+  header .brand .name { font-family: "DejaVu Sans", sans-serif; font-size: 60px; font-weight: 700; line-height: 1; letter-spacing: -1px; }
+  header .brand .sub { font-family: "DejaVu Sans", sans-serif; font-size: 21px; color: #b0cde8; margin-top: 8px; }
+  header .ar { text-align: right; }
+  header .ar .t { font-family: "Noto Kufi Arabic", "Noto Sans Arabic", sans-serif; font-size: 58px; font-weight: 800; line-height: 1.15; }
+  header .ar .s { font-size: 22px; color: #b0cde8; margin-top: 2px; }
+
+  .start {
+    margin-top: 18px; border: 2px solid #6fbf8a; background: #e9f7ee; border-radius: 14px;
+    padding: 12px 20px; display: flex; justify-content: space-between; gap: 18px; color: #145a32;
+  }
+  .start .en { direction: ltr; text-align: left; font-family: "DejaVu Sans", sans-serif; }
+  .start .en b { font-size: 22px; }
+  .start .en span { display: block; font-size: 16.5px; margin-top: 3px; }
+  .start .en .warn { color: #8a5a00; font-size: 15.5px; margin-top: 5px; }
+  .start .ar { text-align: right; font-size: 21px; line-height: 1.5; }
+  .start .ar .warn { color: #8a5a00; font-size: 17px; margin-top: 4px; }
+
+  .sec {
+    margin-top: 14px; background: #123f6d; color: #fff; border-radius: 6px;
+    padding: 5px 16px 7px; display: flex; justify-content: space-between; align-items: baseline;
+  }
+  .sec .ar { font-size: 26px; font-weight: 700; }
+  .sec .en { direction: ltr; font-family: "DejaVu Sans", sans-serif; font-size: 18px; font-weight: 700; letter-spacing: .5px; }
+
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 16px;
+         padding: 6px 14px; border-bottom: 1px solid #cdd8e2; min-height: 58px; }
+  .row.alt { background: #ffffff; }
+  .row .ar { font-size: 23px; text-align: right; line-height: 1.3; }
+  .row .en { direction: ltr; text-align: left; font-family: "DejaVu Sans", sans-serif; }
+  .row .en b { display: block; font-size: 17.5px; }
+  .row .en span { display: block; font-size: 15px; color: #5f6973; margin-top: 1px; }
+  .keys { padding: 12px 14px 14px; background: #f0f5fa; border-bottom: 1px solid #cdd8e2; }
+  .keys .ar { font-size: 21px; text-align: right; }
+  .keys .en { direction: ltr; text-align: left; font-family: "DejaVu Sans", sans-serif; font-size: 15px; color: #5f6973; margin-top: 3px; }
+
+  footer { margin-top: auto; border-top: 2px solid #cdd8e2; padding: 10px 0 12px;
+           display: flex; justify-content: space-between; align-items: baseline; color: #5f6973; }
+  footer .ar { font-size: 18px; }
+  footer .en { direction: ltr; font-family: "DejaVu Sans", sans-serif; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="ar">
+      <div class="t">إيدك</div>
+      <div class="s">تحكّم في الكمبيوتر بإيدك</div>
+    </div>
+    <div class="brand">
+      <div class="name">Eidak</div>
+      <div class="sub">Hand-gesture PC control</div>
+    </div>
+  </header>
+
+  <div class="start">
+    <div class="ar">
+      التشغيل: دوس على <span dir="ltr">Eidak.exe</span><br>
+      ويندوز <span dir="ltr">10/11</span> + كاميرا، ومفيش Python خالص
+      <div class="warn">تحذير ويندوز؟ More info ثم Run anyway</div>
+    </div>
+    <div class="en">
+      <b>Run: double-click Eidak.exe</b>
+      <span>Windows 10/11 + webcam. No Python needed.</span>
+      <span class="warn">Windows warning? More info &rsaquo; Run anyway</span>
+    </div>
+  </div>
+
+  <div class="sec"><div class="ar">وضع الماوس</div><div class="en">MOUSE MODE</div></div>
+  <div class="row"><div class="ar">ارفع صباع السبابة وحرّك إيدك</div><div class="en"><b>Index finger up, move hand</b><span>Move the cursor</span></div></div>
+  <div class="row alt"><div class="ar">قرصة: الإبهام + السبابة</div><div class="en"><b>Pinch thumb + index</b><span>Left click (hold = drag)</span></div></div>
+  <div class="row"><div class="ar">قرصة: الإبهام + الوسطاني</div><div class="en"><b>Pinch thumb + middle</b><span>Right click</span></div></div>
+  <div class="row alt"><div class="ar">قرصتين ورا بعض بسرعة</div><div class="en"><b>Two quick pinches</b><span>Double click</span></div></div>
+  <div class="row"><div class="ar">صباعين وحرّك فوق وتحت</div><div class="en"><b>Index + middle, move up/down</b><span>Scroll</span></div></div>
+  <div class="row alt"><div class="ar">كف مفتوح وثبّته</div><div class="en"><b>Open palm, hold</b><span>Pause / resume</span></div></div>
+
+  <div class="sec"><div class="ar">وضع الفيديو — اضغط M</div><div class="en">VIDEO MODE (press M)</div></div>
+  <div class="row"><div class="ar">كف مفتوح وثبّته</div><div class="en"><b>Open palm, hold</b><span>Play / pause</span></div></div>
+  <div class="row alt"><div class="ar">مسح بإيدك يمين</div><div class="en"><b>Swipe right</b><span>Seek forward</span></div></div>
+  <div class="row"><div class="ar">مسح بإيدك شمال</div><div class="en"><b>Swipe left</b><span>Seek back</span></div></div>
+  <div class="row alt"><div class="ar">مسح لفوق</div><div class="en"><b>Swipe up</b><span>Volume up</span></div></div>
+  <div class="row"><div class="ar">مسح لتحت</div><div class="en"><b>Swipe down</b><span>Volume down</span></div></div>
+  <div class="row alt"><div class="ar">قبضة مرتين (التانية تأكيد)</div><div class="en"><b>Fist twice</b><span>Close the video / tab</span></div></div>
+  <div class="row"><div class="ar">٣ صوابع وثبّتهم</div><div class="en"><b>3 fingers, hold</b><span>Speed up</span></div></div>
+  <div class="row alt"><div class="ar">٤ صوابع من غير الإبهام</div><div class="en"><b>4 fingers, no thumb, hold</b><span>Slow down</span></div></div>
+  <div class="row"><div class="ar">إبهام لفوق وثبّته</div><div class="en"><b>Thumb up, hold</b><span>Fullscreen</span></div></div>
+
+  <div class="sec"><div class="ar">لوحة المفاتيح</div><div class="en">KEYBOARD</div></div>
+  <div class="keys">
+    <div class="ar">Q خروج &nbsp;·&nbsp; M تبديل الوضع &nbsp;·&nbsp; P إيقاف مؤقت &nbsp;·&nbsp; + / − حساسية الماوس</div>
+    <div class="en">Q quit &nbsp;·&nbsp; M switch mode &nbsp;·&nbsp; P pause &nbsp;·&nbsp; + / - sensitivity</div>
+  </div>
+
+  <div class="sec"><div class="ar">أمان</div><div class="en">SAFETY</div></div>
+  <div class="row"><div class="ar">طوارئ: خبط الماوس في أي ركن من الشاشة</div><div class="en"><b>Emergency stop</b><span>Slam the real mouse into a screen corner</span></div></div>
+  <div class="row alt"><div class="ar">الكاميرا اتفصلت؟ ترجع لوحدها</div><div class="en"><b>Camera dropped?</b><span>It reconnects by itself</span></div></div>
+  <div class="row"><div class="ar">كله على جهازك: مفيش نت ولا تسجيل</div><div class="en"><b>All local</b><span>No internet, no recording, no upload</span></div></div>
+
+  <footer>
+    <div class="ar">إيدك v0.2.0 — نسخة جاهزة للتشغيل</div>
+    <div class="en">Eidak v0.2.0 · github.com/abdullahwalyd178-afk/eidak-hand-gesture-control</div>
+  </footer>
+</div>
+</body>
+</html>
