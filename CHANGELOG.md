@@ -6,10 +6,27 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
+- **Ready-to-run Windows executable** — `Eidak.exe` is built on `windows-latest`
+  with PyInstaller in CI and attached to every release, so the app runs with a
+  double-click and no Python install. The build is smoke-tested
+  (`Eidak.exe --help`) before it ships.
+- **One-page gesture cheat sheet** — `docs/Eidak-Gestures-AR-EN.png`
+  (Arabic + English) covering every gesture in both modes, the keyboard keys,
+  pause and the emergency stop.
+- The Release workflow can also be started manually (`workflow_dispatch`) and
+  uploads the executable as a workflow artifact, so a build can be inspected
+  before a tag is cut.
 - GitHub Actions CI running the headless test suites on Windows and Linux.
 - Config validation: invalid `config.json` values fall back to defaults with a warning.
 - `pyproject.toml` project metadata and a Ruff lint configuration.
+
+### Fixed
+- Frozen builds (`Eidak.exe`) keep `config.json` and `eidak.log` next to the
+  executable instead of inside PyInstaller's temporary extraction folder, so
+  settings survive a restart.
 
 ## [1.0.0] - 2026-11-24
 
