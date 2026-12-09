@@ -24,6 +24,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - `pyproject.toml` project metadata and a Ruff lint configuration.
 
 ### Fixed
+- MediaPipe is pinned to `0.10.21`: `0.10.14` is no longer on PyPI, and `0.10.30`
+  and later dropped the `mp.solutions.hands` API this app is built on.
 - Frozen builds (`Eidak.exe`) keep `config.json` and `eidak.log` next to the
   executable instead of inside PyInstaller's temporary extraction folder, so
   settings survive a restart.
