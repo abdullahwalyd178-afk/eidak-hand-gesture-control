@@ -31,11 +31,15 @@ jobs:
         with:
           python-version: "3.12"
 
+      # bash + `python -m pip` everywhere: the Windows runner's bare `pip` can
+      # belong to a different interpreter than `python`, which leaves the tests
+      # without numpy/mediapipe.
       - name: Install dependencies
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
 
       - name: Run tests (headless)
         # bash, not the default pwsh: PowerShell's stop-on-stderr setting makes a
@@ -50,6 +54,7 @@ jobs:
       # files inside the exe; without them the frozen app cannot create a
       # Hands solution even though the import succeeds.
       - name: Build the Windows executable
+        shell: bash
         run: >
           python -m PyInstaller --clean --noconfirm --onefile --name Eidak
           --collect-all mediapipe
