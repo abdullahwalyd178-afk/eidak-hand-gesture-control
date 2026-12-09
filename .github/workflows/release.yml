@@ -38,6 +38,9 @@ jobs:
           pip install pyinstaller
 
       - name: Run tests (headless)
+        # bash, not the default pwsh: PowerShell's stop-on-stderr setting makes a
+        # native command that writes to stderr (MediaPipe's absl banner) fail the step.
+        shell: bash
         run: |
           python test_gestures.py
           python test_camera.py
