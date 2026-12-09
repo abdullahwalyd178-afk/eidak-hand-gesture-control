@@ -13,7 +13,7 @@ and this project uses [Semantic Versioning](https://semver.org/).
   with PyInstaller in CI and attached to every release, so the app runs with a
   double-click and no Python install. The build is smoke-tested
   (`Eidak.exe --help`) before it ships.
-- **One-page gesture cheat sheet** — `docs/Eidak-Gestures-AR-EN.png`
+- **One-page gesture cheat sheet** — `docs/Eidak-Gestures-AR-EN.html`
   (Arabic + English) covering every gesture in both modes, the keyboard keys,
   pause and the emergency stop.
 - The Release workflow can also be started manually (`workflow_dispatch`) and
