@@ -13,6 +13,19 @@ Everything runs **locally and offline**. No video or image ever leaves your PC.
 
 ---
 
+## ⬇️ النسخة الجاهزة (مفيش Python) | Ready-to-run build (no Python)
+
+**[نزّل `Eidak.exe` من صفحة الإصدارات](https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control/releases/latest)** —
+دوس عليه ضغطتين وخلاص. لو ويندوز طلع تحذير SmartScreen: **More info ← Run anyway**.
+
+Download `Eidak.exe` from the **[latest release](https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control/releases/latest)**
+and double-click it. Windows 10/11 x64 + a webcam. SmartScreen warning? **More info → Run anyway**.
+
+📄 كل الإيماءات في صورة واحدة / every gesture on one page:
+[`docs/Eidak-Gestures-AR-EN.png`](docs/Eidak-Gestures-AR-EN.png)
+
+---
+
 ## التثبيت (بالعربي)
 
 1. نزّل الأداة: من صفحة المشروع اضغط **Code ← Download ZIP** وفك الضغط في أي مكان (يفضّل بارتيشن D).
