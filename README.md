@@ -22,7 +22,7 @@ Download `Eidak.exe` from the **[latest release](https://github.com/abdullahwaly
 and double-click it. Windows 10/11 x64 + a webcam. SmartScreen warning? **More info → Run anyway**.
 
 📄 كل الإيماءات في صورة واحدة / every gesture on one page:
-[`docs/Eidak-Gestures-AR-EN.png`](docs/Eidak-Gestures-AR-EN.png)
+[`docs/Eidak-Gestures-AR-EN.html`](docs/Eidak-Gestures-AR-EN.html)
 
 ---
 
