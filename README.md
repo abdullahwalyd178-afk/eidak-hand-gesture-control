@@ -92,7 +92,7 @@ Emergency stop: slam the **real** mouse into any screen corner (PyAutoGUI fail-s
 
 - Windows 10/11 (the code also runs on Linux/macOS, but `Install-And-Run.bat` is Windows-only and macOS needs Accessibility permission for PyAutoGUI) · Python 3.9–3.12 · any webcam
 - `pip install -r requirements.txt` (done automatically by the .bat)
-- Note: MediaPipe is pinned to `0.10.14` — newer versions removed the hand API this app uses.
+- Note: MediaPipe is pinned to `0.10.21` — the last release that still ships the hand API this app uses (`0.10.30` and later removed it, and `0.10.14` is no longer on PyPI).
 
 ## Privacy | الخصوصية
 
