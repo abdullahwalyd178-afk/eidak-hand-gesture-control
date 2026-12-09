@@ -2,3 +2,7 @@
 __pycache__/
 *.pyc
 config.json
+hand_landmarker.task
+eidak.log
+build/
+dist/

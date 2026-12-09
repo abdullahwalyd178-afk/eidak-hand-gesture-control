@@ -3,7 +3,7 @@
 [![Tests](https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control/actions/workflows/tests.yml/badge.svg)](https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control/actions/workflows/tests.yml)
 [![Latest release](https://img.shields.io/github/v/release/abdullahwalyd178-afk/eidak-hand-gesture-control)](https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/Python-3.9%E2%80%933.12-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.9%E2%80%933.14-blue.svg)](https://www.python.org/)
 
 Control your computer with your hand through the webcam: move the mouse,
 click, drag, scroll — plus a dedicated mode for video players
@@ -29,7 +29,7 @@ and double-click it. Windows 10/11 x64 + a webcam. SmartScreen warning? **More i
 ## التثبيت (بالعربي)
 
 1. نزّل الأداة: من صفحة المشروع اضغط **Code ← Download ZIP** وفك الضغط في أي مكان (يفضّل بارتيشن D).
-2. لو Python مش متسطب عندك: نزّل **Python 3.11** من [python.org/downloads](https://www.python.org/downloads/) وحدّد خيار **"Add python.exe to PATH"** أثناء التثبيت.
+2. لو Python مش متسطب عندك: نزّل **Python 3.12** من [python.org/downloads](https://www.python.org/downloads/) وحدّد خيار **"Add python.exe to PATH"** أثناء التثبيت.
 3. افتح ملف **`Install-And-Run.bat`** بضغطتين. أول مرة هيجهّز كل حاجة لوحده، وبعدها هيشغّل الأداة على طول.
 4. لو الكاميرا مشتغلتش: افتح **`Diagnose-Camera.bat`** وهو هيطبع تقرير كامل عن حالة كل كاميرا.
 
@@ -38,7 +38,7 @@ and double-click it. Windows 10/11 x64 + a webcam. SmartScreen warning? **More i
 ## Installation (English)
 
 1. Download this project (**Code → Download ZIP**) and extract it anywhere.
-2. Install **Python 3.11 or 3.12** from [python.org](https://www.python.org/downloads/) — tick **"Add python.exe to PATH"**.
+2. Install **Python 3.9–3.14** (3.12 recommended) from [python.org](https://www.python.org/downloads/) — tick **"Add python.exe to PATH"**.
 3. Double-click **`Install-And-Run.bat`**. The first run installs dependencies; then the app starts.
 4. Camera trouble? Run **`Diagnose-Camera.bat`** for a full camera report.
 
@@ -90,9 +90,9 @@ Emergency stop: slam the **real** mouse into any screen corner (PyAutoGUI fail-s
 
 ## Requirements | المتطلبات
 
-- Windows 10/11 (the code also runs on Linux/macOS, but `Install-And-Run.bat` is Windows-only and macOS needs Accessibility permission for PyAutoGUI) · Python 3.9–3.12 · any webcam
+- Windows 10/11 (the code also runs on Linux/macOS, but `Install-And-Run.bat` is Windows-only and macOS needs Accessibility permission for PyAutoGUI) · Python 3.9–3.14 · any webcam
 - `pip install -r requirements.txt` (done automatically by the .bat)
-- Note: MediaPipe is pinned to `0.10.21` — the last release that still ships the hand API this app uses (`0.10.30` and later removed it, and `0.10.14` is no longer on PyPI).
+- Hand tracking uses the supported MediaPipe Tasks `HandLandmarker` API. Source setup downloads Google’s official `hand_landmarker.task` model once and verifies its checksum; the Windows executable bundles the model.
 
 ## Privacy | الخصوصية
 
@@ -103,6 +103,7 @@ uploaded or sent anywhere. No account, no internet needed after installation.
 
 ```bash
 python test_gestures.py     # headless gesture-logic tests (no camera needed)
+python test_mediapipe_tasks_backend.py  # headless MediaPipe Tasks adapter tests
 python hand_gesture_control.py --diagnose
 python hand_gesture_control.py --mode media --camera 1 --sensitivity 1.6
 ```

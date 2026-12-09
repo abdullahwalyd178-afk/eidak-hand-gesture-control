@@ -6,6 +6,16 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **MediaPipe Tasks migration** — hand tracking now uses the supported
+  `HandLandmarker` Tasks API instead of the removed legacy
+  `mp.solutions.hands` API. Eidak is no longer pinned to the legacy mediapipe 0.10.x line
+  or capped at Python 3.12; Python 3.9–3.14 is supported. The official
+  `hand_landmarker.task` model is checksum-verified during source setup and
+  bundled into the Windows executable. Gesture logic and thresholds are
+  unchanged, but real-camera validation on Windows is still required before
+  release.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
