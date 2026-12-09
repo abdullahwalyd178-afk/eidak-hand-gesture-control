@@ -49,15 +49,23 @@ jobs:
           python test_gestures.py
           python test_camera.py
           python test_config.py
+          python test_mediapipe_tasks_backend.py
 
-      # --collect-all mediapipe ships MediaPipe's .tflite hand models and data
-      # files inside the exe; without them the frozen app cannot create a
-      # Hands solution even though the import succeeds.
+      # MediaPipe Tasks needs a separate hand_landmarker.task asset. Fetch
+      # Google's official model, verify its checksum in download_model.py,
+      # then bundle it into the one-file executable.
+      - name: Download MediaPipe hand model
+        shell: bash
+        run: python download_model.py
+
+      # --collect-all mediapipe ships MediaPipe's native libraries and data
+      # files inside the exe; --add-data ships Eidak's hand model asset.
       - name: Build the Windows executable
         shell: bash
         run: >
           python -m PyInstaller --clean --noconfirm --onefile --name Eidak
           --collect-all mediapipe
+          --add-data "hand_landmarker.task;."
           hand_gesture_control.py
 
       - name: Smoke test the packaged executable
