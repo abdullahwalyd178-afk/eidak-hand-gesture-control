@@ -84,6 +84,11 @@ Press **M** to switch. | اضغط حرف **M** للتبديل.
 Built specifically to survive flaky cameras:
 
 - **Auto-probing** of camera indices 0–4 and every Windows driver path (DirectShow, MediaFoundation) — it finds the working one itself.
+- **Open ladder.** A plain camera open is not always enough, so every index is
+  asked for **MJPG 1280x720**, then **YUY2 1280x720**, then the driver's own
+  defaults, on DirectShow, then MediaFoundation, then the default backend. The
+  first combination that delivers a live frame wins, and it is remembered for the
+  next launch. A camera that only opens one specific way is no longer given up on.
 - **Frame validation** — a camera that opens but sends black/empty frames is rejected.
 - **Virtual cameras are skipped.** OBS, a phone-link app or a driver placeholder opens
   like a real camera but only ever sends one still image (usually a "This camera is

@@ -69,9 +69,10 @@ def test_probe_plan_last_camera_first():
     m = cam.CameraManager(cfg)
     plan = m._probe_plan()
     check("last working camera probed first",
-          plan[0][0] == 2 and plan[0][1] == cfg["last_camera"]["backend"])
+          plan[0]["index"] == 2 and plan[0]["backend"] == cfg["last_camera"]["backend"])
     check("no duplicate of the last-working pair",
-          not any(p[0] == plan[0][0] and p[1] == plan[0][1] for p in plan[1:]))
+          not any(p["index"] == plan[0]["index"] and p["backend"] == plan[0]["backend"]
+                  and p["fourcc"] == plan[0]["fourcc"] for p in plan[1:]))
 
 
 def test_probe_plan_strict():
@@ -84,7 +85,7 @@ def test_probe_plan_strict():
     m = cam.CameraManager(cfg)
     plan = m._probe_plan()
     check("strict mode only tries the chosen index",
-          all(p[0] == 1 for p in plan))
+          all(p["index"] == 1 for p in plan))
 
 
 def test_save_config_diff_only(tmp_path=None):
@@ -300,7 +301,7 @@ def test_probe_plan_strict_ignores_different_last_camera():
     cfg["last_camera"] = {"index": 2, "backend": backends[0][0]}
     plan = cam.CameraManager(cfg)._probe_plan()
     check("strict mode never probes remembered different camera",
-          bool(plan) and all(index == 1 for index, _, _ in plan))
+          bool(plan) and all(p["index"] == 1 for p in plan))
 
 
 def test_diagnostics_reports_grayscale_camera_as_skipped():
@@ -471,6 +472,30 @@ class FakeCapture:
         self.released = True
 
 
+class PickyCapture(FakeCapture):
+    """A camera that only delivers frames once asked for one specific FOURCC.
+
+    Some built-in cameras behave exactly like this: a plain open succeeds and
+    then nothing arrives until the pixel format is set explicitly (Dec 10: the
+    Windows Camera app opened camera 0 while OpenCV could not).
+    """
+
+    def __init__(self, frames, want_fourcc):
+        super().__init__(frames)
+        self.want = want_fourcc
+        self.fourcc = None
+
+    def set(self, prop, value):
+        if prop == cam.cv2.CAP_PROP_FOURCC:
+            self.fourcc = int(value)
+        return True
+
+    def read(self):
+        if self.want and self.fourcc != cam.cv2.VideoWriter_fourcc(*self.want):
+            return False, None
+        return super().read()
+
+
 def _probe(indices, make_cap, overrides=None):
     """Run CameraManager.open() over fake cameras, one backend, fast sampling."""
     original_indices = cam.CameraManager._indices
@@ -478,6 +503,7 @@ def _probe(indices, make_cap, overrides=None):
     original_capture = cam.cv2.VideoCapture
     cfg = dict(hgc.DEFAULT_CONFIG)
     cfg["static_sample_sec"] = 0.15
+    cfg["allow_default_backend"] = False  # one backend keeps these tests OS-neutral
     cfg.update(overrides or {})
     manager = cam.CameraManager(cfg)
     made = {}
@@ -535,7 +561,7 @@ def test_static_virtual_camera_is_skipped():
     manager, ok, made = _probe([0, 1], make_cap)
     check("the scan skips the still-image camera", ok is True)
     check("it lands on the live camera", manager.active_index == 1)
-    check("the skipped camera is remembered", (0, "Fake") in manager.static_skipped)
+    check("the skipped camera is remembered", any(i == 0 for i, _ in manager.static_skipped))
     check("the rejected camera handle is released", made[0].released is True)
     summary = manager.attempt_summary()
     check("the summary says why camera 0 was skipped",
@@ -650,13 +676,19 @@ def test_camera_failure_message_names_the_exe():
     cfg = dict(hgc.DEFAULT_CONFIG)
     camera = cam.CameraManager(cfg)
     camera.failure_kind = cam.STATIC_FRAMES
-    camera._note(0, "DirectShow", "did not open")
-    camera._note(1, "DirectShow", "still image (virtual camera) - skipped")
+    rung = "MJPG 1280x720"
+    camera._note({"index": 0, "name": "DirectShow", "rung": rung}, "did not open")
+    camera._note({"index": 1, "name": "DirectShow", "rung": rung},
+                 "still image (virtual camera) - skipped")
     text = "\n".join(hgc.camera_failure_lines(camera))
     check("the still-image case is explained", "virtual camera" in text)
-    check("each camera is listed", "camera 0 via DirectShow" in text and "camera 1 via DirectShow" in text)
+    check("camera 0 is reported as not opening",
+          "camera 0: did not open on any backend or setting" in text)
+    check("camera 1 is reported as a virtual camera",
+          "camera 1: only a still image" in text)
     check("the hint names Eidak.exe --list-cameras", "Eidak.exe --list-cameras" in text)
     check("the hint names Eidak.exe --diagnose", "Eidak.exe --diagnose" in text)
+    check("the log is named as the place with the details", "eidak.log" in text)
     check("no hint tells a packaged user to run python", "python hand_gesture_control.py" not in text)
 
 
@@ -674,6 +706,62 @@ def test_static_sampling_is_paced_to_the_camera():
     elapsed = _time.time() - started
     check("the sampler collects the frames it asks for", len(frames) == 5)
     check("sampling waits for the camera instead of hammering it", elapsed >= 0.15)
+
+
+def test_open_rungs_ladder_shape():
+    """A plain open is not always enough: the ladder asks for a real format first."""
+    cfg = dict(hgc.DEFAULT_CONFIG)
+    rungs = cam.open_rungs(cfg)
+    check("three rungs", len(rungs) == 3)
+    check("MJPG with a concrete size comes first",
+          rungs[0][1] == "MJPG" and rungs[0][2] == 1280 and rungs[0][3] == 720)
+    check("YUY2 second", rungs[1][1] == "YUY2")
+    check("driver defaults last", rungs[2][1] is None and rungs[2][2] is None)
+    custom = cam.open_rungs({**cfg, "camera_open_width": 640, "camera_open_height": 480})
+    check("the size comes from config", custom[0][2] == 640 and custom[0][3] == 480)
+    check("a rung has a readable label", cam.rung_label("MJPG", 1280, 720) == "MJPG 1280x720")
+    check("the defaults rung has a label too", cam.rung_label(None, None, None) == "driver defaults")
+
+
+def test_open_ladder_finds_the_format_that_works():
+    """A camera that only opens on YUY2 must still be found, and remembered."""
+    if cam.cv2 is None:
+        print("  skip open-ladder test (no cv2)")
+        return
+    manager, ok, made = _probe(
+        [0], lambda index: PickyCapture(_live_frames(20, seed=8), "YUY2"))
+    check("a camera that needs YUY2 is still found", ok is True and manager.active_index == 0)
+    check("the format that worked is remembered", manager.active_rung.get("fourcc") == "YUY2")
+    check("the running format is reported", "YUY2" in manager.rung_name)
+    check("the winning combination is saved for next time",
+          manager.cfg["last_camera"].get("fourcc") == "YUY2")
+    tried = [a["rung"] for a in manager.attempts]
+    check("the ladder was walked in order",
+          tried[0].startswith("MJPG") and "YUY2" in tried[1])
+
+
+def test_attempts_after_the_time_budget_are_reported():
+    """A probe that runs out of time says what it never got to."""
+    manager = cam.CameraManager(dict(hgc.DEFAULT_CONFIG))
+    manager._note_skipped([{"index": 3, "name": "DirectShow", "rung": "MJPG 1280x720"}])
+    check("an untried combination is named, not hidden",
+          "not tried (probe time budget)" in manager.attempt_summary()[0])
+
+
+def test_index_summary_reports_one_line_per_camera():
+    manager = cam.CameraManager(dict(hgc.DEFAULT_CONFIG))
+    rung = "MJPG 1280x720"
+    for name in ("DirectShow", "MediaFoundation"):
+        manager._note({"index": 0, "name": name, "rung": rung}, "did not open")
+    manager._note({"index": 1, "name": "DirectShow", "rung": rung},
+                  "still image (virtual camera) - skipped")
+    manager._note({"index": 2, "name": "DirectShow", "rung": rung}, "opened, using it")
+    lines = manager.index_summary()
+    check("one line per camera index", len(lines) == 3)
+    check("a camera that never opened is named as such",
+          lines[0] == "camera 0: did not open on any backend or setting")
+    check("a virtual camera is called one", "still image" in lines[1])
+    check("the camera in use is called out", lines[2] == "camera 2: using it")
 
 
 def main():

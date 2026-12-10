@@ -102,6 +102,14 @@ DEFAULT_CONFIG = {
     "static_max_diff": 0.5,        # mean frame-to-frame difference that still counts as "nothing moved"
     "static_max_changed": 0.005,   # ...and the share of pixels allowed to change
     "static_min_brightness": 20,   # darker than this: the low-light path decides, never this check
+    # Every camera index is asked for an explicit FOURCC and resolution before the
+    # driver's defaults are left alone: a camera that refuses a plain open often
+    # accepts a specific one (Dec 10: the Windows Camera app opened camera 0,
+    # OpenCV could not open it on either backend).
+    "camera_open_width": 1280,
+    "camera_open_height": 720,
+    "allow_default_backend": True,   # Windows only: after DSHOW and MSMF, let OpenCV choose
+    "camera_probe_budget_sec": 20.0,  # stop walking the ladder after this long
     "mjpg": True,                  # request MJPG compression (USB bandwidth)
     "freeze_reconnect_sec": 4.0,   # identical frames for this long = frozen camera
     "frame_width": 640,            # 640x480 keeps CPU low on modest hardware
@@ -308,6 +316,9 @@ _CONFIG_RANGES = {
     "static_max_diff": (0.0, 20.0),
     "static_max_changed": (0.0, 1.0),
     "static_min_brightness": (0, 255),
+    "camera_open_width": (160, 3840),
+    "camera_open_height": (120, 2160),
+    "camera_probe_budget_sec": (5.0, 120.0),
     "edge_margin_px": (12, 100),
     "failsafe_zone_px": (1, 20),
     "stab_window_frames": (1, 30),
@@ -323,7 +334,7 @@ _CONFIG_INT_KEYS = {
     "camera_index", "frame_width", "frame_height", "max_num_hands",
     "low_light_threshold", "edge_margin_px", "stab_window_frames",
     "pinch_confirm_frames", "failsafe_zone_px", "static_sample_frames",
-    "static_min_brightness",
+    "static_min_brightness", "camera_open_width", "camera_open_height",
 }
 
 _CONFIG_CHOICES = {
@@ -595,15 +606,16 @@ def camera_failure_lines(camera) -> List[str]:
             "No usable camera was detected - check the cable / drivers, that no other",
             "app is using the webcam, and the Windows camera privacy settings.",
         ]
-    summary = camera.attempt_summary()
+    summary = camera.index_summary()
     if summary:
         lines.append("What was tried:")
         lines += ["  " + line for line in summary]
-        if any(line.endswith("did not open") for line in summary):
+        if any("did not open" in line for line in summary):
             # cv2 only reports that a camera would not open, never why, so name
             # the usual causes instead of leaving the line bare.
             lines.append('  ("did not open" = in use by another app, blocked in Windows'
                          ' camera privacy settings, or no driver)')
+        lines.append("Every backend, format and resolution tried is in eidak.log.")
     lines.append("List the cameras and pick one:  Eidak.exe --list-cameras")
     lines.append("Run  Eidak.exe --diagnose  for a full camera report.")
     return lines
@@ -634,7 +646,8 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
             log.warning("camera probe: %s", line)
         _report_fatal("\n".join(camera_failure_lines(camera)), log)
         return 1
-    print(f"Camera {camera.active_index} via {camera.backend_name} is running.")
+    print(f"Camera {camera.active_index} via {camera.backend_name} "
+          f"({camera.rung_name or 'driver defaults'}) is running.")
     for line in camera.attempt_summary():
         log.info("camera probe: %s", line)
 

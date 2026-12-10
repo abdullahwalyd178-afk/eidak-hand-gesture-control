@@ -6,7 +6,20 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-10
+
+Follow-up to v0.2.1 from Abdullah's own run on his laptop, where the built-in
+camera would not open in Eidak while the Windows Camera app opened it fine.
+
 ### Fixed
+- **Every camera index is tried several ways before it is given up on.** A plain
+  `VideoCapture` open is not always enough: the scan now asks each index for
+  **MJPG 1280x720**, then **YUY2 1280x720**, then the driver's defaults, on
+  DirectShow, MediaFoundation and (on Windows) the default backend, and stops at
+  the first combination that delivers a live frame. The winning combination is
+  saved in `last_camera` and tried first next time. A probe time budget
+  (`camera_probe_budget_sec`) keeps the ladder from making startup slow.
+- **A virtual camera is no longer mistaken for a working one.**
 - **A virtual camera is no longer mistaken for a working one.** OBS, a phone-link
   app and driver placeholders open like a real camera and then serve a single still
   image (the "This camera is not available" picture). The scan now samples several
@@ -14,9 +27,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
   so it moves on to the real camera instead of stopping on a dead picture. A dark
   but live camera is left alone (`static_min_brightness`), and `skip_static_cameras`
   turns the check off entirely.
-- **The scan says what each camera gave.** Every camera/backend attempt is recorded
-  and shown when the camera fails: `camera 0 via DirectShow: did not open`,
-  `camera 1 via DirectShow: still image (virtual camera) - skipped`. A real camera
+- **The scan says what each camera gave.** Every backend/format/resolution attempt
+  is logged with its outcome (`camera 0 via DirectShow (MJPG 1280x720): did not
+  open`), and the failure message lists one line per camera index. A real camera
   that could not open used to be skipped in silence, which left no way to tell why.
 - **A launch no longer starts paused when the mouse is parked in a corner.** The
   corner fail-safe now arms only after the pointer has been seen outside the corner
