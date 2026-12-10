@@ -47,6 +47,11 @@ camera would not open in Eidak while the Windows Camera app opened it fine.
   `pointer_confirm_frames` frames; an ambiguous or unrecognised pose moves
   nothing. A `gesture_lockout_sec` pause after any gesture keeps one pose from
   bleeding into the next, and the HUD shows what pose the app thinks it sees.
+- **The default pointer is slower.** The shipped defaults are now the `precise`
+  preset (sensitivity 1.0, smoothing 0.55, deadzone 0.012, gain 0.85/1.25) after
+  he asked for less movement by default; `+` / `-` in the preview window and
+  `--preset normal|fast` move it the other way, and the active values are in the
+  startup line and `eidak.log`.
 - **Pointer response is tunable, with presets.** `sensitivity`, `smoothing` and a
   new `pointer_deadzone` (hand jitter below it moves nothing) control the cursor,
   and `pointer_gain_center` / `pointer_gain_edge` shape it so the middle of the

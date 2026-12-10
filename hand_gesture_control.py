@@ -122,22 +122,24 @@ DEFAULT_CONFIG = {
     "max_num_hands": 1,
     "detection_confidence": 0.65,
     "tracking_confidence": 0.55,
-    "smoothing": 0.35,             # 0..1, higher = steadier but laggier cursor
+    "smoothing": 0.55,             # 0..1, higher = steadier but laggier cursor
     # Pointer response. `sensitivity` is how far the cursor travels per unit of
     # hand movement, `pointer_deadzone` drops hand jitter smaller than that
     # (normalized frame units; 0.008 is about 8 mm at arm's length), and the two
     # gains shape the response so the middle of the frame can be fine while the
     # edges travel fast. POINTER_PRESETS in gestures.py ships precise/normal/fast.
-    "pointer_preset": "normal",    # names the preset these values came from
-    "pointer_deadzone": 0.008,     # jitter below this moves nothing
-    "pointer_gain_center": 1.0,    # gain multiplier near the middle of the frame
-    "pointer_gain_edge": 1.0,      # ...and near the edges
+    # The defaults ARE the `precise` preset: he asked for the pointer to move
+    # less by default, with the option to speed it up.
+    "pointer_preset": "precise",   # names the preset these values came from
+    "pointer_deadzone": 0.012,     # jitter below this moves nothing
+    "pointer_gain_center": 0.85,   # gain multiplier near the middle of the frame
+    "pointer_gain_edge": 1.25,     # ...and near the edges
     # Media keys only fire when a window whose title contains one of these
     # tokens is focused (Windows). Empty list = send to any window.
     "media_window_allowlist": ["youtube", "netflix", "vlc", "mpv", "media player",
                                "kodi", "plex", "spotify", "disney", "prime video",
                                "twitch", "dailymotion", "mpc-hc", "kmplayer", "potplayer"],
-    "sensitivity": 1.4,            # cursor speed multiplier
+    "sensitivity": 1.0,            # cursor speed multiplier (precise preset)
     "control_margin": 0.18,        # camera-area margin mapped to full screen
     "click_debounce_sec": 0.12,    # must stay well below double_click_window_sec
     "double_click_window_sec": 0.40,

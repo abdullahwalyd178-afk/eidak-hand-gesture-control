@@ -1120,10 +1120,13 @@ def test_pointer_deadzone_resets_when_the_hand_is_lost():
 def test_pointer_presets():
     from gestures import POINTER_PRESETS, apply_pointer_preset
     base = cfg()
+    # The shipped defaults are the `precise` preset: he asked for the pointer to
+    # move less by default.
+    assert DEFAULT_CONFIG["pointer_preset"] == "precise"
+    for key, value in POINTER_PRESETS["precise"].items():
+        assert DEFAULT_CONFIG[key] == value, (key, DEFAULT_CONFIG[key], value)
     normal = apply_pointer_preset(base, "normal")
-    assert normal["sensitivity"] == DEFAULT_CONFIG["sensitivity"]
-    assert normal["smoothing"] == DEFAULT_CONFIG["smoothing"]
-    assert normal["pointer_deadzone"] == DEFAULT_CONFIG["pointer_deadzone"]
+    assert normal["sensitivity"] > DEFAULT_CONFIG["sensitivity"]
     assert apply_pointer_preset(base, "nonsense") == base     # a bad name never breaks startup
     assert apply_pointer_preset(base, None) == base
     assert set(POINTER_PRESETS) == {"precise", "normal", "fast"}

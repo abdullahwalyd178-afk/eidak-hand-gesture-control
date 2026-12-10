@@ -86,8 +86,8 @@ startup and written to `eidak.log`, so a report like "too fast" can be turned
 into a setting.
 
 ```bat
-Eidak.exe --preset precise     :: slow and steady, for fine aiming
-Eidak.exe --preset normal      :: the default
+Eidak.exe --preset precise     :: slow and steady, for fine aiming (the default)
+Eidak.exe --preset normal      :: middle ground
 Eidak.exe --preset fast        :: long reach across the screen
 Eidak.exe --smoothing 0.5      :: steadier cursor, a little more lag
 Eidak.exe --deadzone 0.02      :: ignore more hand shake
@@ -95,19 +95,24 @@ Eidak.exe --deadzone 0.02      :: ignore more hand shake
 
 | Key in `config.json` | What it does | Default |
 |---|---|---|
-| `sensitivity` | how far the cursor travels per unit of hand movement | `1.4` |
-| `smoothing` | 0–1, higher = steadier but laggier | `0.35` |
-| `pointer_deadzone` | hand movement smaller than this moves nothing (~8 mm at arm's length) | `0.008` |
-| `pointer_gain_center` | gain near the middle of the frame (fine control) | `1.0` |
-| `pointer_gain_edge` | gain near the edges (fast travel) | `1.0` |
-| `pointer_preset` | which preset these values came from: `precise`, `normal`, `fast`, `custom` | `normal` |
+| `sensitivity` | how far the cursor travels per unit of hand movement | `1.0` |
+| `smoothing` | 0–1, higher = steadier but laggier | `0.55` |
+| `pointer_deadzone` | hand movement smaller than this moves nothing (~12 mm at arm's length) | `0.012` |
+| `pointer_gain_center` | gain near the middle of the frame (fine control) | `0.85` |
+| `pointer_gain_edge` | gain near the edges (fast travel) | `1.25` |
+| `pointer_preset` | which preset these values came from: `precise`, `normal`, `fast`, `custom` | `precise` |
+
+While the app is running, `+` and `-` in the preview window raise and lower
+sensitivity live, and the new value is printed, so it can be found by feel and
+then written into `config.json`.
 
 Command-line flags apply to that run only. To keep a preset, set
 `pointer_preset` in `config.json`; a value you tune by hand in the same file
 still wins over the preset.
 
-اختصار بالعربي: لو المؤشر سريع أوي استخدم `Eidak.exe --preset precise`، ولو بطيء
-استخدم `--preset fast`. القيم اللي شغالة بتتطبع أول ما البرنامج يفتح وبتتكتب في
+الافتراضي دلوقتي هو `precise` يعني المؤشر بيتحرك أقل. لو لسه سريع عليك جرّب
+`--sensitivity 0.8` أو اضغط `-` في نافذة البرنامج، ولو بقى بطيء استخدم
+`Eidak.exe --preset fast` أو اضغط `+`. القيم اللي شغالة بتتطبع أول ما البرنامج يفتح وبتتكتب في
 `eidak.log`، فتقدر تقول لي الرقم وأنا أظبطه.
 
 ## Swipes and gesture feedback | السوايب وتفاعل الإيماءات
