@@ -9,7 +9,10 @@ failure classification (item 11), strict selection + IR/virtual camera skip
 
 from __future__ import annotations
 
+import os
 import platform
+import sys
+import tempfile
 import time
 from typing import Callable, List, Optional, Tuple
 
@@ -286,9 +289,18 @@ class CameraManager:
                 if self._same_since is None:
                     self._same_since = now
                 elif now - self._same_since > float(self.cfg.get("freeze_reconnect_sec", 4.0)):
+                    # A frozen driver keeps handing back the same picture forever:
+                    # the frame counter never fails, so the reconnect path below
+                    # never ran and the frozen image stayed on screen (review
+                    # item). Drop the handle and reopen the same camera now.
                     self._same_since = None
                     self._last_sig = None
-                    self._fail_frames = 15  # treat as a freeze: trigger the recovery path
+                    self._last_reconnect_attempt = now
+                    self._release_handle()
+                    if self._quick_reopen():
+                        return False, None, "Camera reconnected"
+                    self._reconnect_delay = min(
+                        self._reconnect_delay * 2, float(self.cfg["camera_reconnect_max_sec"]))
                     return False, None, "Camera picture froze - reconnecting..."
             else:
                 self._same_since = None
@@ -410,13 +422,38 @@ def diagnose_cameras(cfg: dict) -> int:
     return 0
 
 
+def _app_dir() -> str:
+    """Folder the diagnostics report belongs in.
+
+    A frozen `Eidak.exe` runs from a temporary extraction folder that is deleted
+    when the app exits, so a report written next to `__file__` vanished before
+    anyone could send it (review item). Use the executable's own folder instead."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
 def _write_report(lines: List[str]) -> None:
-    """Diagnose-Camera.bat attaches this file to support requests (item 19)."""
+    """Diagnose-Camera.bat attaches this file to support requests (item 19).
+
+    Tries the app folder first, then a writable fallback, because the exe may
+    sit in a read-only place such as Program Files."""
+    text = "\n".join(lines) + "\n"
+    candidates = [os.path.join(_app_dir(), "camera-report.txt")]
     try:
-        import os
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera-report.txt")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-        print(f"(report saved to {path})")
+        candidates.append(os.path.join(tempfile.gettempdir(), "camera-report.txt"))
     except Exception:
         pass
+    try:
+        candidates.append(os.path.join(os.path.expanduser("~"), "camera-report.txt"))
+    except Exception:
+        pass
+    for path in candidates:
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        except Exception:
+            continue
+        print(f"(report saved to {path})")
+        return
+    print("(could not save the report to a file - the text above is the full report)")

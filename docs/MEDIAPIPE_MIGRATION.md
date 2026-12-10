@@ -12,13 +12,17 @@ hands = mp.solutions.hands.Hands(...)   # hand_gesture_control.py
 results = hands.process(rgb)
 ```
 
-That API was removed from MediaPipe after **0.10.14**, so `requirements.txt`
-pins `mediapipe==0.10.14` — which only supports **Python 3.9–3.12**. Every
+That API is gone from every newer MediaPipe: **0.10.30 and later dropped
+`mp.solutions` entirely**, and `0.10.14` is no longer on PyPI at all (checked
+Dec 2026: PyPI offers 0.10.15, 0.10.18, 0.10.20, **0.10.21**, then 0.10.30 …
+0.10.35 and 1.x — and the 0.10.30 wheel contains no `python/solutions/`
+directory). So `requirements.txt` pins `mediapipe==0.10.21`, the last release
+that still ships the hand API — which only supports **Python 3.9–3.12**. Every
 future Python version, security fix and MediaPipe improvement is closed to
 the project until the hand-tracking backend is replaced. This is the
 project's biggest long-term risk; everything else is incremental.
 
-## API differences (verified against mediapipe 0.10.14, which ships both APIs)
+## API differences (verified against mediapipe 0.10.21, which ships both APIs)
 
 | Legacy (`mp.solutions`) | Tasks (`mediapipe.tasks.python.vision`) |
 |---|---|

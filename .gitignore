@@ -2,3 +2,10 @@
 __pycache__/
 *.pyc
 config.json
+
+# runtime files the app writes next to itself
+eidak.log
+eidak.log.*
+camera-report.txt
+build/
+dist/

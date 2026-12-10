@@ -248,15 +248,19 @@ def test_mapping_bounds():
 
 def test_never_hits_failsafe_corners():
     sink = NullSink()
-    disp = Dispatcher(sink, cfg())
-    corners = {(0, 0), (sink.screen_w - 1, 0), (0, sink.screen_h - 1),
-               (sink.screen_w - 1, sink.screen_h - 1)}
-    for tip in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0), (0.2, 0.2, 0), (0.8, 0.2, 0)]:
-        disp._smooth = None
-        x, y = disp._map_to_screen(tip)
-        assert (int(x), int(y)) not in corners, (tip, x, y)
-        assert x >= 1 and y >= 1 and x <= sink.screen_w - 2 and y <= sink.screen_h - 2
-    print("ok cursor never lands on fail-safe corners")
+    # 4 px is what an older version saved into config.json: even then the mapping
+    # must keep the pointer out of the corner zone, or the app corners itself.
+    for c in (cfg(), cfg(edge_margin_px=4)):
+        disp = Dispatcher(sink, c)
+        zone = int(c["failsafe_zone_px"])
+        for tip in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0), (0.5, 0.5, 0),
+                    (0.2, 0.2, 0), (0.8, 0.2, 0), (0.999, 0.999, 0)]:
+            disp._smooth = None
+            x, y = disp._map_to_screen(tip)
+            assert x >= zone + 1 and y >= zone + 1, (c["edge_margin_px"], tip, x, y)
+            assert x <= sink.screen_w - 2 - zone, (tip, x, y)
+            assert y <= sink.screen_h - 2 - zone, (tip, x, y)
+    print("ok cursor never enters the corner fail-safe zone")
 
 
 def test_single_fist_never_closes():
@@ -380,19 +384,23 @@ def test_pause_is_honoured_in_media_mode():
     print("ok pause blocks media actions")
 
 
-def test_long_palm_toggles_pause_in_media_mode():
-    cfg_ = cfg(start_mode="media")
-    pipe, sink = GesturePipeline(cfg_), NullSink()
-    disp = Dispatcher(sink, cfg_)
+def test_long_palm_hold_fires_one_action_only():
+    """A single open-hand hold must do ONE thing.
+
+    It used to press play/pause at 0.5 s and then also pause the app at 1.5 s, so
+    the same posture did two different things (review item)."""
+    eng = GestureEngine(cfg())
     palm = make_landmarks(**PALM_KW)
-    run_pipe(pipe, disp, settle(palm, 100.0, n=60))            # ~2 s hold
-    assert disp.paused, "long palm must pause"
-    sink.calls.clear()
-    run_pipe(pipe, disp, [(102.0 + i * 0.033, None) for i in range(10)])  # hand away
-    run_pipe(pipe, disp, settle(palm, 103.0, n=60))            # long palm again
-    assert not disp.paused, "second long palm must resume"
-    assert ("press", ("space",)) not in sink.calls, "no stray play/pause while paused/resuming"
-    print("ok long palm pauses / resumes video mode")
+    ev = feed(eng, palm, 100.0, frames=60, dt=0.05)   # 3 s: past every old threshold
+    assert names(ev).count("PALM") == 1, names(ev)
+    assert "PAUSE_TOGGLE" not in names(ev), names(ev)
+
+    pipe, sink = GesturePipeline(cfg(start_mode="media")), NullSink()
+    disp = Dispatcher(sink, pipe.cfg)
+    run_pipe(pipe, disp, settle(palm, 100.0, n=60))   # ~2 s palm in video mode
+    assert not disp.paused, "an open palm must not pause the app"
+    assert real_calls(sink) == [("press", ("space",))], real_calls(sink)
+    print("ok one open hand = one action (no PALM + PAUSE_TOGGLE)")
 
 
 def test_single_frame_pinch_glitch_is_not_a_click():
@@ -594,17 +602,15 @@ def test_failsafe_exception_during_drag_releases_state():
     print("ok emergency stop leaves no drag state")
 
 
-def test_held_palm_does_not_retrigger_pause_toggle():
-    """Keeping the palm open after one PAUSE_TOGGLE must not toggle repeatedly."""
-    cfg_ = cfg(start_mode="media")
-    pipe, sink = GesturePipeline(cfg_), NullSink()
-    disp = Dispatcher(sink, cfg_)
+def test_held_palm_never_repeats_its_action():
+    """Keeping the palm open after the event fired must not fire it again."""
+    pipe, sink = GesturePipeline(cfg(start_mode="media")), NullSink()
+    disp = Dispatcher(sink, pipe.cfg)
     palm = make_landmarks(**PALM_KW)
-    run_pipe(pipe, disp, settle(palm, 100.0, n=60))          # ~2 s: first toggle
-    assert disp.paused
+    run_pipe(pipe, disp, settle(palm, 100.0, n=60))          # ~2 s: one PALM
     run_pipe(pipe, disp, settle(palm, 102.0, n=60))          # still the same held palm
-    assert disp.paused, "a held palm must not toggle pause back and forth"
-    print("ok held palm fires PAUSE_TOGGLE only once")
+    assert real_calls(sink) == [("press", ("space",))], real_calls(sink)
+    print("ok a held palm fires its action once")
 
 
 def test_hand_loss_during_pinch_makes_no_click():
@@ -760,14 +766,14 @@ def test_thumb_up_needs_axis_extension_not_only_height():
     print("ok thumbs-up needs axis extension")
 
 
-def test_pause_palm_hold_toggles_video_pause():
-    """A long open-palm hold issues exactly one PAUSE_TOGGLE (video mode)."""
+def test_pause_palm_hold_is_gone_from_the_engine():
+    """Pausing the app is the P key now; the engine no longer emits a second
+    event for a long palm hold (that was the PALM + PAUSE_TOGGLE collision)."""
     eng = GestureEngine(cfg())
     palm = make_landmarks(**PALM_KW)
-    ev = feed(eng, palm, 100.0, frames=34, dt=0.05)   # 1.7 s > pause_hold_sec
-    toggles = [e for e in ev if e.name == "PAUSE_TOGGLE"]
-    assert len(toggles) == 1, names(ev)
-    print("ok pause palm hold toggles once")
+    ev = feed(eng, palm, 100.0, frames=40, dt=0.05)   # 2 s > the old pause threshold
+    assert "PAUSE_TOGGLE" not in names(ev), names(ev)
+    print("ok long palm no longer emits PAUSE_TOGGLE")
 
 
 def test_curl_during_drag_ends_drag_without_click():
@@ -884,6 +890,143 @@ def test_blank_media_allowlist_token_does_not_allow_any_window():
     finally:
         g.active_window_title = original_title
     print("ok blank media allowlist token cannot bypass the window gate")
+
+
+def test_corner_guard_fires_once_per_entry():
+    """The corner guard pauses once per entry into the zone, not every frame."""
+    from hand_gesture_control import CornerGuard
+    guard = CornerGuard()
+    assert guard.check(True) is True      # first entry fires
+    assert guard.check(True) is False     # still in the corner: no repeat
+    assert guard.check(False) is False
+    assert guard.check(True) is True      # a fresh entry fires again
+    print("ok corner guard latches once per entry")
+
+
+def test_cursor_moves_in_video_mode_without_a_player_window():
+    """Video mode used to freeze the cursor whenever the focused window was not a
+    known player, so there was no way to click the player back into focus."""
+    import gestures as g
+    from hand_gesture_control import GestureEvent
+
+    sink = NullSink()
+    disp = Dispatcher(sink, cfg(media_window_allowlist=["youtube", "vlc"]))
+    disp.mode = "media"
+    original = g.active_window_title
+    try:
+        g.active_window_title = lambda: "Untitled - Notepad"
+        st = classify_hand(make_landmarks(up=("index",)))
+        disp.handle([GestureEvent("MOVE")], st)
+        assert [c[0] for c in sink.calls] == ["move_to"], sink.calls
+        disp.handle([GestureEvent("SWIPE_RIGHT")], st)
+        assert [c[0] for c in sink.calls] == ["move_to"], sink.calls  # keys stay gated
+    finally:
+        g.active_window_title = original
+    print("ok video-mode cursor moves without a player window")
+
+
+def test_rotated_hand_still_counts_fingers():
+    """A tilted hand must not read as a fist: extension is measured from the
+    wrist, not from how high the fingertip sits on screen."""
+    import math
+
+    def rotate(lm, deg):
+        cx, cy = lm[WRIST][0], lm[WRIST][1]
+        a = math.radians(deg)
+        out = []
+        for (x, y, z) in lm:
+            dx, dy = x - cx, y - cy
+            out.append((cx + dx * math.cos(a) - dy * math.sin(a),
+                        cy + dx * math.sin(a) + dy * math.cos(a), z))
+        return out
+
+    palm = make_landmarks(**PALM_KW)
+    for deg in (0, 30, -30, 60, -60, 90):
+        st = classify_hand(rotate(palm, deg))
+        assert st.count_up() == 4, (deg, st.fingers_up)
+    fist = make_landmarks()
+    for deg in (0, 45, -45, 90):
+        st = classify_hand(rotate(fist, deg))
+        assert st.count_up() == 0, (deg, st.fingers_up)
+    print("ok rotated hands still count fingers")
+
+
+def test_slow_scroll_accumulates_into_whole_steps():
+    """Wheel steps are integers, so a slow scroll used to truncate to 0 and do
+    nothing at all (review item)."""
+    import gestures as g
+    from gestures import PyAutoSink
+
+    class FakePyAuto:
+        def __init__(self):
+            self.scrolled = []
+
+        def size(self):
+            return (1920, 1080)
+
+        def scroll(self, n, _pause=False):
+            self.scrolled.append(n)
+
+    original = g.pyautogui
+    fake = FakePyAuto()
+    try:
+        g.pyautogui = fake
+        sink = PyAutoSink()
+        sink.scroll(0.4)                        # less than one step: nothing due
+        assert fake.scrolled == [], fake.scrolled
+        sink.scroll(0.6)                        # 1.0 accumulated: one step
+        assert fake.scrolled == [1], fake.scrolled
+        sink.scroll(-0.5)
+        assert fake.scrolled == [1], fake.scrolled   # -0.5 pending, not sent
+        sink.scroll(-0.5)                       # -1.0 accumulated: one step up
+        assert fake.scrolled == [1, -1], fake.scrolled
+    finally:
+        g.pyautogui = original
+    print("ok slow scroll accumulates into whole wheel steps")
+
+
+def test_quiet_native_stderr_hides_only_the_native_chatter():
+    """MediaPipe's TFLite/absl banner reads as an error; it is silenced around
+    startup only, and fd 2 comes back afterwards."""
+    import os
+    import tempfile
+
+    import hand_gesture_control as hgc
+
+    with tempfile.TemporaryFile() as sink:
+        saved = os.dup(2)
+        try:
+            os.dup2(sink.fileno(), 2)
+            with hgc._quiet_native_stderr():
+                os.write(2, b"native chatter\n")
+            os.write(2, b"our own message\n")
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+        sink.seek(0)
+        captured = sink.read().decode("utf-8", "replace")
+    assert "native chatter" not in captured, captured
+    assert "our own message" in captured, captured
+    print("ok native stderr chatter is hidden and stderr comes back")
+
+
+def test_single_instance_guard_refuses_a_second_launch():
+    """A second launch must not open a second window and fight for the camera."""
+    import hand_gesture_control as hgc
+
+    if os.name == "nt":
+        print("  skip single-instance lock test on Windows (needs the real mutex)")
+        return
+    assert hgc._single_instance_ok() is True, "first launch must be allowed"
+    assert hgc._single_instance_ok() is True, "the same process stays allowed (re-entrant)"
+    # a second PROCESS must be refused: that is the case the user hit
+    import subprocess
+    import sys as _sys
+    probe = "import hand_gesture_control as h; raise SystemExit(0 if h._single_instance_ok() else 3)"
+    result = subprocess.run([_sys.executable, "-c", probe],
+                            cwd=os.path.dirname(os.path.abspath(__file__)))
+    assert result.returncode == 3, f"second process was allowed (rc={result.returncode})"
+    print("ok single-instance guard refuses a second launch")
 
 
 def main():

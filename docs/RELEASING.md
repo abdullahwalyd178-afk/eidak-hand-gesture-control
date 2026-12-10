@@ -25,23 +25,33 @@ git push origin vX.Y.Z
 Pushing a `v*` tag starts the **Release** workflow, which:
 
 - runs all three headless test suites on Windows,
-- builds `Eidak.exe` with PyInstaller,
-- creates a **draft** GitHub release with `Eidak.exe`,
-  `UserGuide-AR.pdf` and `UserGuide-EN.pdf` attached.
+- builds the app with PyInstaller (`--onedir` + `--collect-all mediapipe`),
+- runs `Eidak.exe --selftest` on the packaged build (it loads MediaPipe,
+  processes a frame and draws the overlay — `--help` cannot do that),
+- zips the build as `Eidak-windows-x64.zip`, writes
+  `Eidak-windows-x64.zip.sha256` next to it, and creates a **draft** GitHub
+  release with the zip, the checksum, `UserGuide-AR.pdf`,
+  `UserGuide-EN.pdf` and the gesture cheat sheet attached.
 
 ## 3. Verify the draft | مراجعة المسودة
 
 1. Wait for the Release workflow to finish green. If it fails, fix the
    problem, delete the tag, and start over — never publish a red build.
-2. Download `Eidak.exe` from the draft release.
+2. Download `Eidak-windows-x64.zip` from the draft release, extract it, and
+   check the download against the `.sha256` file
+   (`certutil -hashfile Eidak-windows-x64.zip SHA256`).
 
 ## 4. 👤 Human only: real-hardware test | اختبار بشري على عتاد حقيقي
 
-On a real Windows PC with a real webcam, run the downloaded `Eidak.exe` and check:
+On a real Windows PC with a real webcam, run `Eidak\Eidak.exe` from the
+extracted folder and check:
 
 - [ ] The app starts and finds the camera without the Python installer.
 - [ ] Mouse mode: cursor move, left click/drag, right click, double click, scroll.
+- [ ] The cursor reaches all four screen corners and the app keeps running
+      (it pauses at most; open palm or **P** resumes).
 - [ ] Video mode: play/pause, seek, volume, speed, fullscreen, close.
+- [ ] Video mode: the cursor still moves while a non-player window is focused.
 - [ ] Emergency stop: slam the real mouse into a screen corner.
 - [ ] Unplug/replug the camera mid-run: the app reconnects on its own.
 - [ ] Low-light warning appears in a dark room.
