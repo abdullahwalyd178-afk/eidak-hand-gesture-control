@@ -35,6 +35,16 @@ camera would not open in Eidak while the Windows Camera app opened it fine.
   zone, so a pointer sitting there at startup is not treated as a gesture.
 
 ### Added
+- **The pointer is absolute by default.** `mapping_mode: "absolute"` maps the
+  index tip's position in the frame straight onto the screen (top of the frame
+  is the top of the screen, bottom is the bottom) however fast the hand moves;
+  `mapping_inset` shrinks the working rectangle and is the control when it still
+  moves too much. Smoothing and the deadzone still apply, sensitivity and the
+  gains do not. `"relative"` keeps the old mapping and its presets. The active
+  mode is printed at startup, written to `eidak.log`, and shown in the HUD.
+- **Scroll is logged and verified.** Two fingers up is SCROLL and can never be
+  swallowed by the MOVE state (MOVE needs the index alone); hand-down scrolls
+  down, and every scroll step is logged with its direction and pending amount.
 - **Swipes are tunable, and every gesture decision is logged.** Swipe thresholds
   (`swipe_min_travel`, `swipe_window_sec`, `swipe_axis_ratio`,
   `swipe_span_ratio`) are config, with `slow` / `normal` / `fast` presets on

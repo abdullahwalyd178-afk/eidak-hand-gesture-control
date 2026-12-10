@@ -649,6 +649,7 @@ class PyAutoSink:
         steps = int(self._scroll_acc)
         if steps:
             self._scroll_acc -= steps
+            _log_event("wheel", steps=steps, pending=round(self._scroll_acc, 2))
             pyautogui.scroll(steps, _pause=False)
 
     def press(self, key: str) -> None:
@@ -752,6 +753,7 @@ class Dispatcher:
         self._paused = False
         self._smooth: Optional[Tuple[float, float]] = None
         self._last_norm: Optional[Tuple[float, float]] = None  # deadzone anchor
+        self.pose_label = ""          # what the engine last recognised (for logs/HUD)
         self.active_window = ""      # foreground window title, shown on the HUD
         self._drag_down = False        # we sent mouseDown and still owe a mouseUp
         self._click_pos: Optional[Tuple[float, float]] = None
@@ -830,7 +832,43 @@ class Dispatcher:
         self._last_norm = moved
         return moved
 
+    def _apply_absolute_deadzone(self, nx: float, ny: float) -> Tuple[float, float]:
+        """Freeze on hand jitter, but keep the absolute correspondence."""
+        deadzone = float(self.cfg.get("pointer_deadzone", 0.0))
+        if deadzone <= 0.0 or self._last_norm is None:
+            self._last_norm = (nx, ny)
+            return nx, ny
+        if math.hypot(nx - self._last_norm[0], ny - self._last_norm[1]) <= deadzone:
+            return self._last_norm
+        self._last_norm = (nx, ny)
+        return nx, ny
+
+    def _smooth_to(self, x: float, y: float) -> Tuple[float, float]:
+        if self._smooth is None:
+            self._smooth = (x, y)
+        alpha = 1.0 - float(self.cfg["smoothing"])
+        self._smooth = (
+            self._smooth[0] + (x - self._smooth[0]) * alpha,
+            self._smooth[1] + (y - self._smooth[1]) * alpha,
+        )
+        return self._smooth
+
+    def _screen_point(self, nx: float, ny: float) -> Tuple[float, float]:
+        zone = int(self.cfg.get("failsafe_zone_px", 3))
+        edge = max(int(self.cfg.get("edge_margin_px", 12)), zone + 1)
+        x = edge + min(max(nx, 0.0), 1.0) * (self.sink.screen_w - 1 - 2 * edge)
+        y = edge + min(max(ny, 0.0), 1.0) * (self.sink.screen_h - 1 - 2 * edge)
+        return x, y
+
     def _map_to_screen(self, tip: Point) -> Tuple[float, float]:
+        mode = str(self.cfg.get("mapping_mode", "absolute")).lower()
+        if mode != "relative":
+            nx, ny = self._apply_absolute_deadzone(float(tip[0]), float(tip[1]))
+            inset = min(max(float(self.cfg.get("mapping_inset", 0.0)), 0.0), 0.45)
+            nx = (nx - inset) / max(1e-6, 1 - 2 * inset)
+            ny = (ny - inset) / max(1e-6, 1 - 2 * inset)
+            return self._smooth_to(*self._screen_point(nx, ny))
+
         # The deadzone works on the raw frame position, so its size means the
         # same thing everywhere in the picture.
         nx, ny = self._apply_deadzone(float(tip[0]), float(tip[1]))
@@ -853,18 +891,7 @@ class Dispatcher:
         # the corner pixels, and run()'s corner guard fires inside a small zone
         # around them, so the app must never be able to drive the pointer there
         # itself (otherwise reaching for a window's close button paused it).
-        zone = int(self.cfg.get("failsafe_zone_px", 3))
-        edge = max(int(self.cfg.get("edge_margin_px", 12)), zone + 1)
-        x = edge + min(max(sx, 0.0), 1.0) * (self.sink.screen_w - 1 - 2 * edge)
-        y = edge + min(max(sy, 0.0), 1.0) * (self.sink.screen_h - 1 - 2 * edge)
-        if self._smooth is None:
-            self._smooth = (x, y)
-        alpha = 1.0 - float(self.cfg["smoothing"])
-        self._smooth = (
-            self._smooth[0] + (x - self._smooth[0]) * alpha,
-            self._smooth[1] + (y - self._smooth[1]) * alpha,
-        )
-        return self._smooth
+        return self._smooth_to(*self._screen_point(sx, sy))
 
     def handle(self, events: List[GestureEvent], state: HandState) -> None:
         if not state.found:
@@ -909,7 +936,12 @@ class Dispatcher:
             self._drag_down = True
             self.sink.drag_start()
         elif ev.name == "SCROLL":
-            self.sink.scroll(-ev.value * float(self.cfg["scroll_gain"]))
+            # Hand down (positive centroid delta) must scroll DOWN, which is a
+            # negative wheel step in pyautogui's sign convention.
+            amount = -ev.value * float(self.cfg["scroll_gain"])
+            _log_event("scroll", pose=self.pose_label,
+                       delta=round(ev.value, 4), wheel=round(amount, 2))
+            self.sink.scroll(amount)
 
     def _media_target_ok(self) -> bool:
         """Media keys go to WHATEVER window has focus - a space lands as a

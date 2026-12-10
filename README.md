@@ -93,8 +93,20 @@ Eidak.exe --smoothing 0.5      :: steadier cursor, a little more lag
 Eidak.exe --deadzone 0.02      :: ignore more hand shake
 ```
 
+**Mapping mode.** By default the pointer is *absolute*: the index tip's position
+inside the camera frame is the cursor position, so the top of the frame is the
+top of the screen and the bottom is the bottom, however fast the hand moved
+(touchscreen style). `mapping_inset` shrinks the working rectangle away from the
+frame edge, which is the control when it still moves too much: a bigger inset
+means more hand travel per pixel of cursor travel. Sensitivity and the gains do
+not apply in this mode; smoothing and the deadzone still do. Set
+`"mapping_mode": "relative"` to go back to the older mapping, where sensitivity
+and the presets shape how far the cursor travels.
+
 | Key in `config.json` | What it does | Default |
 |---|---|---|
+| `mapping_mode` | `absolute` (hand position = cursor position) or `relative` | `absolute` |
+| `mapping_inset` | shrink the working rectangle away from the frame edge (0 - 0.45) | `0.0` |
 | `sensitivity` | how far the cursor travels per unit of hand movement | `1.0` |
 | `smoothing` | 0–1, higher = steadier but laggier | `0.55` |
 | `pointer_deadzone` | hand movement smaller than this moves nothing (~12 mm at arm's length) | `0.012` |
@@ -109,6 +121,10 @@ then written into `config.json`.
 Command-line flags apply to that run only. To keep a preset, set
 `pointer_preset` in `config.json`; a value you tune by hand in the same file
 still wins over the preset.
+
+المؤشر بقى بيشتغل بطريقة "absolute" زي شاشة اللمس: مكان صباعك في الكاميرا هو
+مكان المؤشر على الشاشة. لو لسه بيتحرك كتير زوّد `mapping_inset` في `config.json`
+(مثلاً 0.15)، ولو عايز ترجع للطريقة القديمة حط `"mapping_mode": "relative"`.
 
 الافتراضي دلوقتي هو `precise` يعني المؤشر بيتحرك أقل. لو لسه سريع عليك جرّب
 `--sensitivity 0.8` أو اضغط `-` في نافذة البرنامج، ولو بقى بطيء استخدم

@@ -66,6 +66,9 @@ def make_landmarks(up=(), thumb_extended=False, thumb_up=False,
 
 def cfg(**over):
     c = dict(DEFAULT_CONFIG)
+    # Most of these tests exercise the relative mapping's knobs (gain, presets),
+    # so they opt into it; the absolute default has its own test below.
+    c["mapping_mode"] = "relative"
     c.update(over)
     return c
 
@@ -1201,6 +1204,49 @@ def test_pose_label_says_what_the_app_sees():
     feed(eng, palm, 100.0, frames=3)
     assert eng.pose_label == "OPEN PALM", eng.pose_label
     print("ok the pose label names the pose")
+
+
+def test_absolute_mapping_puts_the_hand_where_the_cursor_goes():
+    """The default mapping: the index tip position in the frame IS the cursor
+    position, so the top of the frame is the top of the screen however fast the
+    hand moved, and sensitivity / gain do not bend it."""
+    assert DEFAULT_CONFIG["mapping_mode"] == "absolute"
+    for sens, gain in ((1.0, 1.0), (2.5, 1.6), (0.4, 0.5)):
+        disp = Dispatcher(NullSink(), cfg(mapping_mode="absolute", sensitivity=sens,
+                                          pointer_gain_center=gain,
+                                          pointer_gain_edge=gain, smoothing=0.0,
+                                          pointer_deadzone=0.0))
+        x0, y0 = disp._map_to_screen((0.0, 0.0, 0.0))
+        x1, y1 = disp._map_to_screen((1.0, 1.0, 0.0))
+        w, h = disp.sink.screen_w, disp.sink.screen_h
+        assert x0 < w * 0.02 and y0 < h * 0.02, (x0, y0)
+        assert x1 > w * 0.98 and y1 > h * 0.98, (x1, y1)
+
+    plain = Dispatcher(NullSink(), cfg(mapping_mode="absolute", smoothing=0.0,
+                                       pointer_deadzone=0.0, mapping_inset=0.0))
+    inset = Dispatcher(NullSink(), cfg(mapping_mode="absolute", smoothing=0.0,
+                                       pointer_deadzone=0.0, mapping_inset=0.2))
+    assert (inset._map_to_screen((0.25, 0.5, 0.0))[0]
+            < plain._map_to_screen((0.25, 0.5, 0.0))[0])
+    print("ok absolute mapping maps the frame onto the screen")
+
+
+def test_scroll_survives_move_gating_and_follows_the_hand():
+    """Two fingers up is SCROLL, never MOVE, and hand-down must scroll down."""
+    sink = NullSink()
+    disp = Dispatcher(sink, cfg())
+    eng = GestureEngine(cfg())
+    two = make_landmarks(up=("index", "middle"))
+    for frame in range(6):
+        lm = [(x, y + 0.02 * frame, z) for (x, y, z) in two]
+        disp.handle(eng.update(classify_hand(lm), 100.0 + frame * 0.033),
+                    classify_hand(lm))
+    got = [c[0] for c in sink.calls]
+    assert "move_to" not in got, got
+    scrolls = [c[1][0] for c in sink.calls if c[0] == "scroll"]
+    assert scrolls, got
+    assert all(v < 0 for v in scrolls), scrolls   # negative wheel step = scroll down
+    print("ok two fingers scroll, hand down = scroll down")
 
 
 def main():

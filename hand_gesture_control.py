@@ -130,6 +130,12 @@ DEFAULT_CONFIG = {
     # edges travel fast. POINTER_PRESETS in gestures.py ships precise/normal/fast.
     # The defaults ARE the `precise` preset: he asked for the pointer to move
     # less by default, with the option to speed it up.
+    # Absolute mapping is the default: the index tip position in the frame is
+    # the cursor position, so the pointer goes where the hand is however fast it
+    # moved. `mapping_inset` shrinks the working rectangle away from the frame
+    # edge - the bigger it is, the more hand travel per pixel of cursor travel.
+    "mapping_mode": "absolute",    # absolute (touchscreen-style) | relative
+    "mapping_inset": 0.0,          # 0.0 = the whole frame is the working rectangle
     "pointer_preset": "precise",   # names the preset these values came from
     "pointer_deadzone": 0.012,     # jitter below this moves nothing
     "pointer_gain_center": 0.85,   # gain multiplier near the middle of the frame
@@ -325,6 +331,7 @@ _CONFIG_RANGES = {
     "pointer_deadzone": (0.0, 0.2),
     "pointer_gain_center": (0.2, 3.0),
     "pointer_gain_edge": (0.2, 3.0),
+    "mapping_inset": (0.0, 0.45),
     "pointer_min_index_reach": (1.0, 3.0),
     "pointer_confirm_frames": (1, 30),
     "gesture_lockout_sec": (0.0, 2.0),
@@ -375,6 +382,7 @@ _CONFIG_CHOICES = {
     "start_mode": ("mouse", "media"),
     "pointer_preset": ("precise", "normal", "fast", "custom"),
     "swipe_preset": ("slow", "normal", "fast", "custom"),
+    "mapping_mode": ("absolute", "relative"),
 }
 
 
@@ -459,13 +467,15 @@ def save_config(cfg: dict) -> None:
 # --------------------------------------------------------------------------
 def draw_hud(frame, mode: str, paused: bool, gesture: str, fps: float, status: str,
              low_light: bool, hand_found: bool, active_window: str = "",
-             pose: str = "") -> None:
+             pose: str = "", mapping: str = "") -> None:
     h, w = frame.shape[:2]
     overlay = frame.copy()
     cv2.rectangle(overlay, (0, 0), (w, 92), (20, 20, 20), -1)
     cv2.addWeighted(overlay, 0.65, frame, 0.35, 0, frame)
 
     mode_txt = "MOUSE MODE" if mode == "mouse" else "VIDEO MODE"
+    if mapping:
+        mode_txt += "  |  %s POINTER" % mapping.upper()
     if mode != "mouse" and active_window:
         mode_txt += f"  |  {active_window[:38]}"
     color = (0, 220, 120) if mode == "mouse" else (255, 170, 40)
@@ -684,14 +694,18 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
                       log)
         return 1
 
-    log.info("pointer: preset=%s sensitivity=%.2f smoothing=%.2f deadzone=%.3f "
-             "gain_center=%.2f gain_edge=%.2f",
+    log.info("pointer: mapping=%s inset=%.2f preset=%s sensitivity=%.2f "
+             "smoothing=%.2f deadzone=%.3f gain_center=%.2f gain_edge=%.2f",
+             cfg.get("mapping_mode", "absolute"),
+             float(cfg.get("mapping_inset", 0.0)),
              cfg.get("pointer_preset", "custom"), float(cfg["sensitivity"]),
              float(cfg["smoothing"]), float(cfg.get("pointer_deadzone", 0.0)),
              float(cfg.get("pointer_gain_center", 1.0)),
              float(cfg.get("pointer_gain_edge", 1.0)))
-    print("Pointer: %s - sensitivity %.2f, smoothing %.2f, deadzone %.3f, "
-          "gain %.2f/%.2f" % (
+    print("Pointer: %s mapping, inset %.2f, preset %s - sensitivity %.2f, "
+          "smoothing %.2f, deadzone %.3f, gain %.2f/%.2f" % (
+              cfg.get("mapping_mode", "absolute"),
+              float(cfg.get("mapping_inset", 0.0)),
               cfg.get("pointer_preset", "custom"), float(cfg["sensitivity"]),
               float(cfg["smoothing"]), float(cfg.get("pointer_deadzone", 0.0)),
               float(cfg.get("pointer_gain_center", 1.0)),
@@ -914,10 +928,12 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
             if dt > 0:
                 fps = 0.9 * fps + 0.1 * (1.0 / dt)
 
+            dispatcher.pose_label = pipeline.engine.pose_label
             draw_hud(frame, dispatcher.mode, dispatcher.paused, pipeline.last_gesture,
                      fps, dispatcher.notice or status, camera.low_light, state.found,
                      active_window=dispatcher.active_window,
-                     pose=pipeline.engine.pose_label)
+                     pose=pipeline.engine.pose_label,
+                     mapping=str(cfg.get("mapping_mode", "absolute")))
             cv2.imshow(window, frame)
 
             key = cv2.waitKey(1 if not idle else 10) & 0xFF
