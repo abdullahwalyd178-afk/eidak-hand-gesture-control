@@ -896,11 +896,16 @@ def test_corner_guard_fires_once_per_entry():
     """The corner guard pauses once per entry into the zone, not every frame."""
     from hand_gesture_control import CornerGuard
     guard = CornerGuard()
-    assert guard.check(True) is True      # first entry fires
+    # A pointer parked in a corner at launch is not a gesture: the guard starts
+    # disarmed and only fires after the pointer has been seen outside the zone
+    # (Dec 10 log: the app paused at startup with no gesture behind it).
+    assert guard.check(True) is False     # parked at launch: no pause
+    assert guard.check(False) is False    # leaves the corner: now armed
+    assert guard.check(True) is True      # first real entry fires
     assert guard.check(True) is False     # still in the corner: no repeat
     assert guard.check(False) is False
     assert guard.check(True) is True      # a fresh entry fires again
-    print("ok corner guard latches once per entry")
+    print("ok corner guard latches once per entry, and not before it is armed")
 
 
 def test_cursor_moves_in_video_mode_without_a_player_window():

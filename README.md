@@ -85,10 +85,30 @@ Built specifically to survive flaky cameras:
 
 - **Auto-probing** of camera indices 0–4 and every Windows driver path (DirectShow, MediaFoundation) — it finds the working one itself.
 - **Frame validation** — a camera that opens but sends black/empty frames is rejected.
+- **Virtual cameras are skipped.** OBS, a phone-link app or a driver placeholder opens
+  like a real camera but only ever sends one still image (usually a "This camera is
+  not available" picture). Eidak compares several frames, sees that nothing moves,
+  and moves on to the next camera instead of freezing on that picture.
 - **Auto-reconnect** with backoff if the camera freezes or is unplugged mid-run; the app recovers alone when it comes back.
 - **Low-light warning** on screen when the room is too dark for reliable tracking.
 - **`Diagnose-Camera.bat`** — standalone report of every camera and driver, for troubleshooting.
 - Settings (camera index, sensitivity, speeds…) live in `config.json` after the first run.
+
+### Choosing a camera by hand | اختيار الكاميرا بإيدك
+
+```bat
+Eidak.exe --list-cameras          :: كل كاميرا على الجهاز: رقمها ودقتها ونوعها
+Eidak.exe --camera 0              :: شغّل على كاميرا رقم 0
+```
+
+`--list-cameras` prints one line per camera index with its resolution and whether it
+is usable, a still image (a virtual camera), or grayscale/IR. `--camera N` starts
+Eidak on that camera **for that run only** — it is not written into `config.json`, so
+the next launch goes back to automatic. Running from source, the same flags work as
+`python hand_gesture_control.py --list-cameras` and `--camera N`.
+
+أول مرة: شغّل `Eidak.exe --list-cameras` واقرا الأرقام، وبعدين شغّل بالرقم اللي عايزه.
+`--camera` بيخص الشغلة دي بس، مش بيحفظ في `config.json`.
 
 Emergency stop: slam the **real** mouse into any screen corner (PyAutoGUI fail-safe). The hand-driven cursor stays at least 12 px from the edges, so the app never triggers it by itself — and reaching a corner now **pauses** Eidak instead of closing it (open palm or **P** resumes).
 
@@ -109,6 +129,7 @@ uploaded or sent anywhere. No account, no internet needed after installation.
 
 ```bash
 python test_gestures.py     # headless gesture-logic tests (no camera needed)
+python hand_gesture_control.py --list-cameras
 python hand_gesture_control.py --diagnose
 python hand_gesture_control.py --mode media --camera 1 --sensitivity 1.6
 ```

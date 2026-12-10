@@ -312,11 +312,17 @@ def test_diagnostics_reports_grayscale_camera_as_skipped():
         return
 
     class FakeCap:
+        # A real IR camera delivers a LIVE grayscale picture, so the frames have to
+        # change from one to the next: a flat, unchanging frame is now reported as
+        # a still image (a virtual camera) before the grayscale rule sees it.
+        def __init__(self):
+            self.rng = hgc.np.random.default_rng(11)
+
         def isOpened(self):
             return True
 
         def read(self):
-            return True, hgc.np.full((40, 40), 100, dtype=hgc.np.uint8)
+            return True, self.rng.integers(90, 111, (40, 40), dtype=hgc.np.uint8)
 
         def get(self, prop):
             if prop == cam.cv2.CAP_PROP_FRAME_WIDTH:
@@ -396,6 +402,278 @@ def test_report_falls_back_when_the_app_folder_is_read_only():
                 check("fallback report has the full text", "line two" in fh.read())
     if not had_stray and os.path.exists(stray):
         os.remove(stray)
+
+
+# --------------------------------------------------------------------------
+# Virtual cameras: a still image is not a working camera (Dec 10 review)
+# --------------------------------------------------------------------------
+def _still_frame(b=100, g=120, r=140):
+    """A flat, coloured frame: what a virtual camera's placeholder looks like.
+
+    Coloured on purpose, so the grayscale rule does not claim it first and these
+    tests really exercise the still-image rule."""
+    frame = np.zeros((120, 160, 3), np.uint8)
+    frame[:, :, 0] = b
+    frame[:, :, 1] = g
+    frame[:, :, 2] = r
+    return frame
+
+
+def _live_frames(n, level=120, seed=0, noise=6):
+    """Frames from a real sensor: every pixel jitters a little, every frame."""
+    rng = np.random.default_rng(seed)
+    base = np.zeros((120, 160, 3), np.float32)
+    base[:, :, 0] = level - 20
+    base[:, :, 1] = level
+    base[:, :, 2] = level + 20
+    frames = []
+    for _ in range(n):
+        frames.append(np.clip(base + rng.normal(0, noise, base.shape), 0, 255).astype(np.uint8))
+    return frames
+
+
+class FakeCapture:
+    """cv2.VideoCapture stand-in that hands back a fixed run of frames."""
+
+    def __init__(self, frames, opened=True, stall_after=None, fps=0.0):
+        self.frames = list(frames)
+        self.opened = opened
+        self.stall_after = stall_after
+        self.fps = fps
+        self.i = 0
+        self.released = False
+
+    def isOpened(self):
+        return self.opened
+
+    def read(self):
+        if self.stall_after is not None and self.i >= self.stall_after:
+            return False, None
+        if not self.frames:
+            return False, None
+        frame = self.frames[min(self.i, len(self.frames) - 1)]
+        self.i += 1
+        return True, frame.copy()
+
+    def get(self, prop):
+        if prop == cam.cv2.CAP_PROP_FPS:
+            return self.fps
+        if prop == cam.cv2.CAP_PROP_FRAME_WIDTH:
+            return 160
+        if prop == cam.cv2.CAP_PROP_FRAME_HEIGHT:
+            return 120
+        return 0
+
+    def set(self, prop, value):
+        return True
+
+    def release(self):
+        self.released = True
+
+
+def _probe(indices, make_cap, overrides=None):
+    """Run CameraManager.open() over fake cameras, one backend, fast sampling."""
+    original_indices = cam.CameraManager._indices
+    original_backends = cam.CameraManager._backends
+    original_capture = cam.cv2.VideoCapture
+    cfg = dict(hgc.DEFAULT_CONFIG)
+    cfg["static_sample_sec"] = 0.15
+    cfg.update(overrides or {})
+    manager = cam.CameraManager(cfg)
+    made = {}
+
+    def fake_capture(index, backend):
+        made[index] = make_cap(index)
+        return made[index]
+
+    try:
+        cam.CameraManager._indices = lambda self: list(indices)
+        cam.CameraManager._backends = lambda self: [(700, "Fake")]
+        cam.cv2.VideoCapture = fake_capture
+        ok = manager.open()
+    finally:
+        cam.CameraManager._indices = original_indices
+        cam.CameraManager._backends = original_backends
+        cam.cv2.VideoCapture = original_capture
+    return manager, ok, made
+
+
+def test_frame_comparison_helpers():
+    a = _still_frame()
+    check("identical frames have zero difference", cam.frame_difference(a, a.copy()) == 0.0)
+    check("identical frames change no pixels", cam.frame_changed_ratio(a, a.copy()) == 0.0)
+    live = _live_frames(2, seed=1)
+    check("live frames differ", cam.frame_difference(live[0], live[1]) > 0.5)
+    check("live frames change pixels", cam.frame_changed_ratio(live[0], live[1]) > 0.005)
+    check("different sizes are never identical",
+          cam.frame_difference(a, np.full((60, 80, 3), 120, np.uint8)) == float("inf"))
+    check("different sizes count as fully changed",
+          cam.frame_changed_ratio(a, np.full((60, 80, 3), 120, np.uint8)) == 1.0)
+
+
+def test_frames_are_static():
+    still = [_still_frame() for _ in range(6)]
+    check("a repeated still image is static", cam.frames_are_static(still) is True)
+    check("one frame is not evidence", cam.frames_are_static(still[:1]) is False)
+    check("no frames is not evidence", cam.frames_are_static([]) is False)
+    check("live frames are not static", cam.frames_are_static(_live_frames(6, seed=3)) is False)
+    drift = [np.full((120, 160, 3), 100 + i * 4, np.uint8) for i in range(6)]
+    check("a changing picture is not static", cam.frames_are_static(drift) is False)
+
+
+def test_static_virtual_camera_is_skipped():
+    """The Dec 10 case: the scan must walk past a still-image camera."""
+    if cam.cv2 is None:
+        print("  skip static-camera probe test (no cv2)")
+        return
+
+    def make_cap(index):
+        if index == 0:
+            return FakeCapture([_still_frame()])  # the "not available" placeholder
+        return FakeCapture(_live_frames(12, seed=2))
+
+    manager, ok, made = _probe([0, 1], make_cap)
+    check("the scan skips the still-image camera", ok is True)
+    check("it lands on the live camera", manager.active_index == 1)
+    check("the skipped camera is remembered", (0, "Fake") in manager.static_skipped)
+    check("the rejected camera handle is released", made[0].released is True)
+    summary = manager.attempt_summary()
+    check("the summary says why camera 0 was skipped",
+          any("camera 0" in line and "still image" in line for line in summary))
+    check("the summary says which camera is used",
+          any("camera 1" in line and "using it" in line for line in summary))
+
+
+def test_static_camera_only_reports_static_failure():
+    if cam.cv2 is None:
+        print("  skip static-only failure test (no cv2)")
+        return
+    manager, ok, _ = _probe([0], lambda index: FakeCapture([_still_frame()]))
+    check("a still image is not a working camera", ok is False)
+    check("the failure is reported as a still image",
+          manager.failure_kind == cam.STATIC_FRAMES)
+
+
+def test_dark_live_camera_is_kept():
+    """A genuinely dark camera belongs to the low-light path, not this check."""
+    if cam.cv2 is None:
+        print("  skip dark-camera test (no cv2)")
+        return
+    dark = _live_frames(12, level=12, seed=4)
+    manager, ok, _ = _probe([0], lambda index: FakeCapture(dark))
+    check("a dark but live camera is kept", ok is True and manager.active_index == 0)
+    check("a dark camera is not called a virtual camera", manager.static_skipped == [])
+
+
+def test_dark_still_camera_is_not_rejected():
+    """Below static_min_brightness we do not judge: denoising hides the difference."""
+    if cam.cv2 is None:
+        print("  skip dark-still test (no cv2)")
+        return
+    dark_still = [np.full((120, 160, 3), 12, np.uint8) for _ in range(8)]
+    dark_still = [f + np.array([0, 0, 20], np.uint8) for f in dark_still]
+    manager, ok, _ = _probe([0], lambda index: FakeCapture(dark_still))
+    check("a dark frame is left to the low-light path", ok is True)
+    check("it is not counted as a virtual camera", manager.static_skipped == [])
+
+
+def test_static_check_can_be_switched_off():
+    if cam.cv2 is None:
+        print("  skip static-switch test (no cv2)")
+        return
+    manager, ok, _ = _probe([0], lambda index: FakeCapture([_still_frame()]),
+                            {"skip_static_cameras": False})
+    check("skip_static_cameras=False keeps the old behaviour",
+          ok is True and manager.active_index == 0)
+
+
+def test_static_check_does_not_guess_from_too_few_frames():
+    """A camera that delivers a few frames then stalls is not a virtual camera."""
+    if cam.cv2 is None:
+        print("  skip too-few-frames test (no cv2)")
+        return
+    manager, ok, _ = _probe([0], lambda index: FakeCapture([_still_frame()], stall_after=3))
+    check("too few frames never rejects a camera", ok is True and manager.active_index == 0)
+    check("nothing was recorded as a virtual camera", manager.static_skipped == [])
+
+
+def test_list_cameras_marks_a_virtual_camera():
+    import contextlib
+    import io
+
+    if cam.cv2 is None:
+        print("  skip list-cameras test (no cv2)")
+        return
+    original_indices = cam.CameraManager._indices
+    original_backends = cam.CameraManager._backends
+    original_capture = cam.cv2.VideoCapture
+    cfg = dict(hgc.DEFAULT_CONFIG)
+    cfg["static_sample_sec"] = 0.15
+
+    def fake_capture(index, backend):
+        if index == 0:
+            return FakeCapture([_still_frame()])
+        return FakeCapture(_live_frames(12, seed=5))
+
+    try:
+        cam.CameraManager._indices = lambda self: [0, 1]
+        cam.CameraManager._backends = lambda self: [(700, "Fake")]
+        cam.cv2.VideoCapture = fake_capture
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = cam.list_cameras(cfg)
+        text = output.getvalue()
+    finally:
+        cam.CameraManager._indices = original_indices
+        cam.CameraManager._backends = original_backends
+        cam.cv2.VideoCapture = original_capture
+    check("the virtual camera is named as such", "still image (virtual camera)" in text)
+    check("the real camera is offered as usable", "color - usable" in text)
+    check("the list says how to pick one", "Eidak.exe --camera 1" in text)
+    check("a usable camera means success", code == 0)
+
+
+def test_corner_guard_does_not_fire_at_launch():
+    """Dec 10 log: a pointer parked in a corner paused the app on startup."""
+    guard = hgc.CornerGuard()
+    check("a corner at launch does not pause", guard.check(True) is False)
+    check("still parked, still no pause", guard.check(True) is False)
+    check("leaving the zone arms it", guard.check(False) is False)
+    check("a real corner entry pauses once", guard.check(True) is True)
+    check("staying in the corner does not pause again", guard.check(True) is False)
+    check("leaving and returning pauses again",
+          guard.check(False) is False and guard.check(True) is True)
+
+
+def test_camera_failure_message_names_the_exe():
+    """A packaged Eidak.exe has no Python: the hints must be runnable."""
+    cfg = dict(hgc.DEFAULT_CONFIG)
+    camera = cam.CameraManager(cfg)
+    camera.failure_kind = cam.STATIC_FRAMES
+    camera._note(0, "DirectShow", "did not open")
+    camera._note(1, "DirectShow", "still image (virtual camera) - skipped")
+    text = "\n".join(hgc.camera_failure_lines(camera))
+    check("the still-image case is explained", "virtual camera" in text)
+    check("each camera is listed", "camera 0 via DirectShow" in text and "camera 1 via DirectShow" in text)
+    check("the hint names Eidak.exe --list-cameras", "Eidak.exe --list-cameras" in text)
+    check("the hint names Eidak.exe --diagnose", "Eidak.exe --diagnose" in text)
+    check("no hint tells a packaged user to run python", "python hand_gesture_control.py" not in text)
+
+
+def test_static_sampling_is_paced_to_the_camera():
+    """Polled faster than it produces, a driver repeats its buffered frame - and a
+    real camera would then look like a still image. Reads have to be paced."""
+    if cam.cv2 is None:
+        print("  skip sampling-pace test (no cv2)")
+        return
+    import time as _time
+    cap = FakeCapture(_live_frames(20, seed=6), fps=20.0)  # 50 ms per frame
+    manager = cam.CameraManager(dict(hgc.DEFAULT_CONFIG))
+    started = _time.time()
+    frames = manager._sample(cap, want=5, budget_sec=2.0)
+    elapsed = _time.time() - started
+    check("the sampler collects the frames it asks for", len(frames) == 5)
+    check("sampling waits for the camera instead of hammering it", elapsed >= 0.15)
 
 
 def main():

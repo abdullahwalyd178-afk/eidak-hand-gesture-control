@@ -63,6 +63,7 @@ from camera import (
     NO_DEVICE,
     OPENED_NO_FRAMES,
     BLACK_FRAMES,
+    STATIC_FRAMES,
     PRIVACY_HINT,
 )
 from gestures import (
@@ -93,6 +94,14 @@ DEFAULT_CONFIG = {
     "camera_strict": False,        # True = only try camera_index (--camera)
     "last_camera": None,           # learned: {"index": int, "backend": int}
     "skip_grayscale_cameras": True,  # skip IR/virtual grayscale cameras when probing
+    # Virtual cameras (OBS, phone-link apps, driver placeholders) open fine and
+    # stream one still image. Reject those during the scan and try the next one.
+    "skip_static_cameras": True,
+    "static_sample_frames": 8,     # frames compared before calling a camera static
+    "static_sample_sec": 0.8,      # ...and how long we wait for them
+    "static_max_diff": 0.5,        # mean frame-to-frame difference that still counts as "nothing moved"
+    "static_max_changed": 0.005,   # ...and the share of pixels allowed to change
+    "static_min_brightness": 20,   # darker than this: the low-light path decides, never this check
     "mjpg": True,                  # request MJPG compression (USB bandwidth)
     "freeze_reconnect_sec": 4.0,   # identical frames for this long = frozen camera
     "frame_width": 640,            # 640x480 keeps CPU low on modest hardware
@@ -294,6 +303,11 @@ _CONFIG_RANGES = {
     "pinch_ratio": (0.0, 1.0),
     "camera_reconnect_max_sec": (1, 300),
     "low_light_threshold": (0, 255),
+    "static_sample_frames": (3, 60),
+    "static_sample_sec": (0.1, 10.0),
+    "static_max_diff": (0.0, 20.0),
+    "static_max_changed": (0.0, 1.0),
+    "static_min_brightness": (0, 255),
     "edge_margin_px": (12, 100),
     "failsafe_zone_px": (1, 20),
     "stab_window_frames": (1, 30),
@@ -308,7 +322,8 @@ _CONFIG_RANGES = {
 _CONFIG_INT_KEYS = {
     "camera_index", "frame_width", "frame_height", "max_num_hands",
     "low_light_threshold", "edge_margin_px", "stab_window_frames",
-    "pinch_confirm_frames", "failsafe_zone_px",
+    "pinch_confirm_frames", "failsafe_zone_px", "static_sample_frames",
+    "static_min_brightness",
 }
 
 _CONFIG_CHOICES = {
@@ -498,20 +513,28 @@ class CornerGuard:
     """Latch for the corner fail-safe: fires once per entry into the zone.
 
     Without the latch, a pointer parked in a corner re-fired the guard on every
-    frame and printed the same message thirty times a second."""
+    frame and printed the same message thirty times a second.
+
+    The guard also starts disarmed, and only arms once the pointer has been seen
+    outside the zone. A launch with the physical mouse already parked in a corner
+    used to pause Eidak before a single frame was processed - the Dec 10 log
+    shows "Paused: the mouse is in a screen corner." with no gesture behind it.
+    A real corner slam always leaves the zone first, so it still fires."""
 
     def __init__(self) -> None:
         self._latched = False
+        self._armed = False
 
     def check(self, in_zone: bool) -> bool:
         """True exactly once for each fresh entry into the corner zone."""
-        if in_zone:
-            if self._latched:
-                return False
-            self._latched = True
-            return True
-        self._latched = False
-        return False
+        if not in_zone:
+            self._armed = True
+            self._latched = False
+            return False
+        if not self._armed or self._latched:
+            return False
+        self._latched = True
+        return True
 
 
 def _failsafe_corner_hit(zone_px: int = 3) -> bool:
@@ -540,6 +563,52 @@ def _config_to_save(cfg: dict, persist_skip: Optional[dict] = None) -> dict:
     return saved
 
 
+def camera_failure_lines(camera) -> List[str]:
+    """The message shown when no usable camera could be opened.
+
+    Every hint here has to work for a packaged Eidak.exe on a machine with no
+    Python, so it names the exe and never `python hand_gesture_control.py`.
+    The per-camera summary matters most: a real camera that fails to open used
+    to be skipped in silence for a virtual one that did (Dec 10 review)."""
+    lines = ["Could not open a usable camera."]
+    if camera.failure_kind == STATIC_FRAMES:
+        lines += [
+            "A camera opened but only ever sends the same still image - that is a",
+            "virtual camera (OBS, a phone-link app, or a driver placeholder), not the",
+            "laptop's own camera. It cannot see your hand, so Eidak skips it now.",
+            "  - close the app behind that virtual camera, or",
+            "  - start Eidak on the real camera (see the list below)",
+        ]
+    elif camera.failure_kind == OPENED_NO_FRAMES:
+        lines += [
+            "A camera was found but delivered no frames.",
+            "  - close other apps that use the camera (Zoom/Teams/Camera app)",
+            "  - " + PRIVACY_HINT,
+        ]
+    elif camera.failure_kind == BLACK_FRAMES:
+        lines += [
+            "The camera only sends black or grayscale frames - check the lens cover;",
+            "an IR-only camera (e.g. Windows Hello) cannot be used for hand tracking.",
+        ]
+    else:
+        lines += [
+            "No usable camera was detected - check the cable / drivers, that no other",
+            "app is using the webcam, and the Windows camera privacy settings.",
+        ]
+    summary = camera.attempt_summary()
+    if summary:
+        lines.append("What was tried:")
+        lines += ["  " + line for line in summary]
+        if any(line.endswith("did not open") for line in summary):
+            # cv2 only reports that a camera would not open, never why, so name
+            # the usual causes instead of leaving the line bare.
+            lines.append('  ("did not open" = in use by another app, blocked in Windows'
+                         ' camera privacy settings, or no driver)')
+    lines.append("List the cameras and pick one:  Eidak.exe --list-cameras")
+    lines.append("Run  Eidak.exe --diagnose  for a full camera report.")
+    return lines
+
+
 def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
     log = _setup_logging()
     missing = []
@@ -559,29 +628,15 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
     camera = CameraManager(cfg)
     print("Looking for a working camera...")
     if not camera.open(progress=lambda msg: print("  " + msg)):
-        lines = ["Could not open any camera."]
-        if camera.failure_kind == OPENED_NO_FRAMES:
-            lines += [
-                "A camera was found but delivered no frames.",
-                "  - close other apps that use the camera (Zoom/Teams/Camera app)",
-                "  - " + PRIVACY_HINT,
-            ]
-        elif camera.failure_kind == BLACK_FRAMES:
-            lines += [
-                "The camera only sends black or grayscale frames - check the lens cover;",
-                "an IR-only camera (e.g. Windows Hello) cannot be used for hand tracking.",
-            ]
-        else:
-            lines += [
-                "No usable camera was detected - check the cable / drivers, that no other",
-                "app is using the webcam, and the Windows camera privacy settings.",
-            ]
-        lines.append("Run  python hand_gesture_control.py --diagnose  for a full camera report.")
         log.warning("camera open failed: %s (%s)", camera.failure_kind or NO_DEVICE,
                     camera.last_error)
-        _report_fatal("\n".join(lines), log)
+        for line in camera.attempt_summary():
+            log.warning("camera probe: %s", line)
+        _report_fatal("\n".join(camera_failure_lines(camera)), log)
         return 1
     print(f"Camera {camera.active_index} via {camera.backend_name} is running.")
+    for line in camera.attempt_summary():
+        log.info("camera probe: %s", line)
 
     # Camera is already open. Guard every later initialization so a failure
     # (PyAutoGUI screen lookup, MediaPipe model creation, or window creation)
@@ -734,17 +789,28 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
                     idle_frame = 0
                 elif idle_since is None:
                     idle_since = now
-                try:
-                    dispatcher.handle(events, state)
-                except pyautogui.FailSafeException:
-                    # pyautogui's own fail-safe fired (the physical mouse is in a
-                    # corner). Never leave a held button behind, and never quit:
-                    # pause so the app survives the corner (review item).
-                    _pause_for_corner("Paused: the mouse is in a screen corner.")
-                    continue
+                # Corner fail-safe, checked BEFORE pyautogui is asked to move the
+                # cursor (item 3a). Two reasons it comes first: pyautogui refuses
+                # the move while the physical mouse sits in a corner, and a pointer
+                # parked there at launch is not a gesture, so it must not pause
+                # Eidak before it has processed a single frame (Dec 10 log).
+                if _failsafe_corner_hit(corner_zone):
+                    if corner_guard.check(True):
+                        _pause_for_corner("Paused: the mouse is in a screen corner.")
+                else:
+                    corner_guard.check(False)
+                    try:
+                        dispatcher.handle(events, state)
+                    except pyautogui.FailSafeException:
+                        # The physical mouse reached a corner between the check and
+                        # the move. Never leave a held button behind, and never quit:
+                        # pause once per fresh entry (review item).
+                        if corner_guard.check(True):
+                            _pause_for_corner("Paused: the mouse is in a screen corner.")
                 frame_errors = 0
             except pyautogui.FailSafeException:
-                _pause_for_corner("Paused: the mouse is in a screen corner.")
+                if corner_guard.check(True):
+                    _pause_for_corner("Paused: the mouse is in a screen corner.")
                 continue
             except Exception:
                 frame_errors += 1
@@ -753,11 +819,6 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
                     _emergency_stop(f"Too many processing errors ({frame_errors}); stopping.")
                     return 1
                 continue
-
-            # Per-frame corner guard: catches corner-slams between pyautogui calls
-            # (item 3a). It pauses once per entry, never quits.
-            if corner_guard.check(_failsafe_corner_hit(corner_zone)):
-                _pause_for_corner("Paused: the mouse is in a screen corner.")
 
             dt = now - prev_t
             prev_t = now

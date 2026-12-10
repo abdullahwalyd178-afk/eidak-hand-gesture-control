@@ -6,6 +6,35 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **A virtual camera is no longer mistaken for a working one.** OBS, a phone-link
+  app and driver placeholders open like a real camera and then serve a single still
+  image (the "This camera is not available" picture). The scan now samples several
+  frames from each camera that opens and rejects the ones where nothing ever moves,
+  so it moves on to the real camera instead of stopping on a dead picture. A dark
+  but live camera is left alone (`static_min_brightness`), and `skip_static_cameras`
+  turns the check off entirely.
+- **The scan says what each camera gave.** Every camera/backend attempt is recorded
+  and shown when the camera fails: `camera 0 via DirectShow: did not open`,
+  `camera 1 via DirectShow: still image (virtual camera) - skipped`. A real camera
+  that could not open used to be skipped in silence, which left no way to tell why.
+- **A launch no longer starts paused when the mouse is parked in a corner.** The
+  corner fail-safe now arms only after the pointer has been seen outside the corner
+  zone, so a pointer sitting there at startup is not treated as a gesture.
+
+### Added
+- **`--list-cameras`** prints every camera index with its resolution and whether it
+  is usable, a still image (virtual camera) or grayscale/IR, and the `--camera N`
+  command to start on the one you pick. It also names the indexes where no camera
+  answers at all.
+- **`--camera N`** documented as the one-off override: it applies to that run only
+  and is never saved into `config.json`.
+
+### Changed
+- Camera-failure hints name `Eidak.exe --list-cameras` / `Eidak.exe --diagnose`;
+  the `python hand_gesture_control.py` form now appears only in the developer docs,
+  where a packaged user would not look for it.
+
 ## [0.2.1] - 2026-12-10
 
 Fixes from the code review Abdullah forwarded on Dec 10 2026.
