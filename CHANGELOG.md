@@ -6,7 +6,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.2.2] - 2026-12-10
+## [0.3.0] - 2026-12-10
+
+The pointer mapping changed default: it is now absolute (the index tip position
+in the frame is the cursor position). That is a behaviour change, hence the
+minor version bump; `"mapping_mode": "relative"` restores the old mapping.
 
 Follow-up to v0.2.1 from Abdullah's own run on his laptop, where the built-in
 camera would not open in Eidak while the Windows Camera app opened it fine.

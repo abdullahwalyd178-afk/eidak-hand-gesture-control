@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eidak"
-version = "0.2.2"
+version = "0.3.0"
 description = "Control your PC with hand gestures through the webcam: mouse, clicks, scroll + video player controls. Local and offline."
 readme = "README.md"
 license = { text = "MIT" }
