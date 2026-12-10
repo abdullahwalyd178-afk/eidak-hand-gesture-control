@@ -10,6 +10,7 @@ Run:  python test_camera.py
 import json
 import os
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -762,6 +763,32 @@ def test_index_summary_reports_one_line_per_camera():
           lines[0] == "camera 0: did not open on any backend or setting")
     check("a virtual camera is called one", "still image" in lines[1])
     check("the camera in use is called out", lines[2] == "camera 2: using it")
+
+
+def test_settings_camera_inventory_leaves_active_camera_open():
+    cfg = {**hgc.DEFAULT_CONFIG, "camera_index": 6, "camera_strict": True}
+    events = []
+
+    def open_mock(self, cancelled=None):
+        index = self.cfg["camera_index"]
+        events.append(("open", index))
+        assert self.cfg["camera_strict"] and self.cfg["last_camera"] is None
+        return index == 2
+
+    def release_mock(self):
+        events.append(("release", self.cfg["camera_index"]))
+
+    with patch.object(cam.CameraManager, "open", open_mock), patch.object(
+            cam.CameraManager, "release", release_mock), patch.object(
+            cam.CameraManager, "current_resolution", return_value=(1920, 1080)):
+        found = cam.detect_settings_cameras(cfg, active_index=6)
+        check("only usable cameras and their measured resolution are listed",
+              found == [(2, 1920, 1080)])
+        check("every alternate camera is released and active index is not opened again",
+              events == [(action, index) for index in range(5) for action in ("open", "release")])
+        events.clear()
+        check("camera discovery respects cancellation", not cam.detect_settings_cameras(
+            cfg, active_index=6, cancelled=lambda: True) and not events)
 
 
 def main():
