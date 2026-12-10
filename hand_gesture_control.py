@@ -86,6 +86,8 @@ from gestures import (
     PyAutoSink,
     NullSink,
     Dispatcher,
+    POINTER_PRESETS,
+    apply_pointer_preset,
 )
 
 
@@ -117,7 +119,16 @@ DEFAULT_CONFIG = {
     "max_num_hands": 1,
     "detection_confidence": 0.65,
     "tracking_confidence": 0.55,
-    "smoothing": 0.35,             # 0..1, higher = steadier cursor
+    "smoothing": 0.35,             # 0..1, higher = steadier but laggier cursor
+    # Pointer response. `sensitivity` is how far the cursor travels per unit of
+    # hand movement, `pointer_deadzone` drops hand jitter smaller than that
+    # (normalized frame units; 0.008 is about 8 mm at arm's length), and the two
+    # gains shape the response so the middle of the frame can be fine while the
+    # edges travel fast. POINTER_PRESETS in gestures.py ships precise/normal/fast.
+    "pointer_preset": "normal",    # names the preset these values came from
+    "pointer_deadzone": 0.008,     # jitter below this moves nothing
+    "pointer_gain_center": 1.0,    # gain multiplier near the middle of the frame
+    "pointer_gain_edge": 1.0,      # ...and near the edges
     # Media keys only fire when a window whose title contains one of these
     # tokens is focused (Windows). Empty list = send to any window.
     "media_window_allowlist": ["youtube", "netflix", "vlc", "mpv", "media player",
@@ -296,6 +307,9 @@ _CONFIG_RANGES = {
     "detection_confidence": (0.0, 1.0),
     "tracking_confidence": (0.0, 1.0),
     "smoothing": (0.0, 1.0),
+    "pointer_deadzone": (0.0, 0.2),
+    "pointer_gain_center": (0.2, 3.0),
+    "pointer_gain_edge": (0.2, 3.0),
     "sensitivity": (0.1, 10.0),
     "control_margin": (0.0, 0.49),
     "click_debounce_sec": (0.0, 2.0),
@@ -339,6 +353,7 @@ _CONFIG_INT_KEYS = {
 
 _CONFIG_CHOICES = {
     "start_mode": ("mouse", "media"),
+    "pointer_preset": ("precise", "normal", "fast", "custom"),
 }
 
 
@@ -396,6 +411,9 @@ def load_config() -> dict:
             with open(CONFIG_PATH, "r", encoding="utf-8") as fh:
                 user_cfg = json.load(fh)
             if isinstance(user_cfg, dict):
+                # A saved pointer preset sets the base; a hand-tuned value in
+                # the same file still wins over it.
+                cfg = apply_pointer_preset(cfg, user_cfg.get("pointer_preset"))
                 cfg.update(user_cfg)
     except Exception as exc:  # corrupt config should never kill the app
         print(f"[config] could not read config.json ({exc}); using defaults")
@@ -636,6 +654,19 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
         _report_fatal("pyautogui could not start (no display?). The app needs a desktop session.",
                       log)
         return 1
+
+    log.info("pointer: preset=%s sensitivity=%.2f smoothing=%.2f deadzone=%.3f "
+             "gain_center=%.2f gain_edge=%.2f",
+             cfg.get("pointer_preset", "custom"), float(cfg["sensitivity"]),
+             float(cfg["smoothing"]), float(cfg.get("pointer_deadzone", 0.0)),
+             float(cfg.get("pointer_gain_center", 1.0)),
+             float(cfg.get("pointer_gain_edge", 1.0)))
+    print("Pointer: %s - sensitivity %.2f, smoothing %.2f, deadzone %.3f, "
+          "gain %.2f/%.2f" % (
+              cfg.get("pointer_preset", "custom"), float(cfg["sensitivity"]),
+              float(cfg["smoothing"]), float(cfg.get("pointer_deadzone", 0.0)),
+              float(cfg.get("pointer_gain_center", 1.0)),
+              float(cfg.get("pointer_gain_edge", 1.0))))
 
     camera = CameraManager(cfg)
     print("Looking for a working camera...")
@@ -964,6 +995,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--camera", type=int, help="force a camera index (strict: no fallback)")
     parser.add_argument("--list-cameras", action="store_true", help="list detected cameras and exit")
     parser.add_argument("--sensitivity", type=float, help="cursor sensitivity 0.1 - 10.0")
+    parser.add_argument("--preset", choices=sorted(POINTER_PRESETS),
+                        help="pointer response preset (precise, normal, fast)")
+    parser.add_argument("--smoothing", type=float,
+                        help="cursor smoothing 0.0 - 0.95 (higher = steadier, laggier)")
+    parser.add_argument("--deadzone", type=float,
+                        help="ignore hand jitter smaller than this, 0.0 - 0.2")
     parser.add_argument("--diagnose", action="store_true", help="camera diagnostics and exit")
     parser.add_argument("--selftest", action="store_true",
                         help="load MediaPipe and process a frame, then exit (used by CI)")
@@ -1002,6 +1039,24 @@ def main(argv: Optional[List[str]] = None) -> int:
             parser.error("--sensitivity must be between 0.1 and 10.0")
         persist_skip["sensitivity"] = cfg["sensitivity"]
         cfg["sensitivity"] = args.sensitivity
+    if args.preset:
+        # A preset is a one-off too: keep every value it sets out of config.json,
+        # or one fast run would quietly become the new default.
+        for _key in POINTER_PRESETS[args.preset]:
+            persist_skip[_key] = cfg[_key]
+        persist_skip["pointer_preset"] = cfg["pointer_preset"]
+        cfg = apply_pointer_preset(cfg, args.preset)
+        cfg["pointer_preset"] = args.preset
+    if args.smoothing is not None:
+        if not 0.0 <= args.smoothing <= 0.95:
+            parser.error("--smoothing must be between 0.0 and 0.95")
+        persist_skip["smoothing"] = cfg["smoothing"]
+        cfg["smoothing"] = args.smoothing
+    if args.deadzone is not None:
+        if not 0.0 <= args.deadzone <= 0.2:
+            parser.error("--deadzone must be between 0.0 and 0.2")
+        persist_skip["pointer_deadzone"] = cfg["pointer_deadzone"]
+        cfg["pointer_deadzone"] = args.deadzone
 
     if args.list_cameras:
         return list_cameras(cfg)

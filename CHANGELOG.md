@@ -19,7 +19,6 @@ camera would not open in Eidak while the Windows Camera app opened it fine.
   the first combination that delivers a live frame. The winning combination is
   saved in `last_camera` and tried first next time. A probe time budget
   (`camera_probe_budget_sec`) keeps the ladder from making startup slow.
-- **A virtual camera is no longer mistaken for a working one.**
 - **A virtual camera is no longer mistaken for a working one.** OBS, a phone-link
   app and driver placeholders open like a real camera and then serve a single still
   image (the "This camera is not available" picture). The scan now samples several
@@ -36,6 +35,15 @@ camera would not open in Eidak while the Windows Camera app opened it fine.
   zone, so a pointer sitting there at startup is not treated as a gesture.
 
 ### Added
+- **Pointer response is tunable, with presets.** `sensitivity`, `smoothing` and a
+  new `pointer_deadzone` (hand jitter below it moves nothing) control the cursor,
+  and `pointer_gain_center` / `pointer_gain_edge` shape it so the middle of the
+  frame is fine while the edges travel fast. Three named presets ship -
+  `precise`, `normal`, `fast` - usable with `--preset`, and `--smoothing` /
+  `--deadzone` override one value. A preset saved as `pointer_preset` in
+  `config.json` sticks, and a hand-tuned value there still wins over it. The
+  active values are logged at startup and printed, so tuning starts from a
+  number instead of a guess.
 - **`--list-cameras`** prints every camera index with its resolution and whether it
   is usable, a still image (virtual camera) or grayscale/IR, and the `--camera N`
   command to start on the one you pick. It also names the indexes where no camera

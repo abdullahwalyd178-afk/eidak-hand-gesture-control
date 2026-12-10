@@ -1043,6 +1043,101 @@ def test_single_instance_guard_refuses_a_second_launch():
     print("ok single-instance guard refuses a second launch")
 
 
+def test_pointer_deadzone_ignores_hand_jitter():
+    """The complaint behind this work: the cursor shakes while the hand is still."""
+    sink = NullSink()
+    disp = Dispatcher(sink, cfg(pointer_deadzone=0.02, smoothing=0.0, sensitivity=1.0,
+                                pointer_gain_center=1.0, pointer_gain_edge=1.0))
+    base = disp._map_to_screen((0.5, 0.5, 0.0))
+    for dx, dy in ((0.004, 0.0), (-0.003, 0.004), (0.0, -0.005), (0.012, 0.010)):
+        moved = disp._map_to_screen((0.5 + dx, 0.5 + dy, 0.0))
+        assert abs(moved[0] - base[0]) < 1e-9, (dx, dy, moved, base)
+        assert abs(moved[1] - base[1]) < 1e-9, (dx, dy, moved, base)
+    print("ok hand jitter inside the deadzone does not move the cursor")
+
+
+def test_pointer_leaves_the_deadzone_without_jumping():
+    """Leaving the deadzone must not snap the cursor to the new position."""
+    common = dict(smoothing=0.0, sensitivity=1.0, pointer_gain_center=1.0,
+                  pointer_gain_edge=1.0)
+    damped = Dispatcher(NullSink(), cfg(pointer_deadzone=0.02, **common))
+    plain = Dispatcher(NullSink(), cfg(pointer_deadzone=0.0, **common))
+    start = damped._map_to_screen((0.5, 0.5, 0.0))
+    plain._map_to_screen((0.5, 0.5, 0.0))
+    inside = damped._map_to_screen((0.519, 0.5, 0.0))
+    assert inside[0] == start[0], (inside, start)      # still inside: nothing moved
+    outside = damped._map_to_screen((0.521, 0.5, 0.0))
+    full = plain._map_to_screen((0.521, 0.5, 0.0))
+    moved = abs(outside[0] - start[0])
+    assert moved > 0.0, (outside, start)
+    assert moved < 0.2 * abs(full[0] - start[0]), (moved, full, start)
+    print("ok leaving the deadzone moves the cursor smoothly, without a jump")
+
+
+def test_pointer_gain_makes_the_edges_faster():
+    """Fine control in the middle, fast travel near the edges."""
+    common = dict(smoothing=0.0, sensitivity=1.0, pointer_deadzone=0.0,
+                  pointer_gain_center=0.5, pointer_gain_edge=1.5)
+    centre = Dispatcher(NullSink(), cfg(**common))
+    edge = Dispatcher(NullSink(), cfg(**common))
+    c0 = centre._map_to_screen((0.50, 0.5, 0.0))
+    c1 = centre._map_to_screen((0.54, 0.5, 0.0))       # a 4% step near the middle
+    e0 = edge._map_to_screen((0.68, 0.5, 0.0))
+    e1 = edge._map_to_screen((0.72, 0.5, 0.0))         # the same 4% step nearer the edge
+    centre_step = abs(c1[0] - c0[0])
+    edge_step = abs(e1[0] - e0[0])
+    assert centre_step > 0.0, (c0, c1)
+    assert edge_step > centre_step * 1.2, (centre_step, edge_step)
+    print("ok the same hand movement travels further near the edges")
+
+
+def test_pointer_smoothing_trades_lag_for_steadiness():
+    common = dict(sensitivity=1.0, pointer_deadzone=0.0, pointer_gain_center=1.0,
+                  pointer_gain_edge=1.0)
+    sharp = Dispatcher(NullSink(), cfg(smoothing=0.0, **common))
+    soft = Dispatcher(NullSink(), cfg(smoothing=0.8, **common))
+    sharp._map_to_screen((0.3, 0.5, 0.0))
+    soft._map_to_screen((0.3, 0.5, 0.0))
+    sharp_1 = sharp._map_to_screen((0.6, 0.5, 0.0))
+    soft_1 = soft._map_to_screen((0.6, 0.5, 0.0))
+    sharp_2 = sharp._map_to_screen((0.6, 0.5, 0.0))
+    soft_2 = soft._map_to_screen((0.6, 0.5, 0.0))
+    assert abs(sharp_1[0] - sharp_2[0]) < 1e-6, (sharp_1, sharp_2)
+    assert abs(soft_1[0] - soft_2[0]) > 1.0, (soft_1, soft_2)
+    print("ok smoothing trades a lagging cursor for a steady one")
+
+
+def test_pointer_deadzone_resets_when_the_hand_is_lost():
+    from hand_gesture_control import HandState
+    disp = Dispatcher(NullSink(), cfg(pointer_deadzone=0.02))
+    disp._map_to_screen((0.5, 0.5, 0.0))
+    disp.handle([], HandState())          # the hand disappeared
+    assert disp._last_norm is None, disp._last_norm
+    print("ok the deadzone anchor is dropped when the hand disappears")
+
+
+def test_pointer_presets():
+    from gestures import POINTER_PRESETS, apply_pointer_preset
+    base = cfg()
+    normal = apply_pointer_preset(base, "normal")
+    assert normal["sensitivity"] == DEFAULT_CONFIG["sensitivity"]
+    assert normal["smoothing"] == DEFAULT_CONFIG["smoothing"]
+    assert normal["pointer_deadzone"] == DEFAULT_CONFIG["pointer_deadzone"]
+    assert apply_pointer_preset(base, "nonsense") == base     # a bad name never breaks startup
+    assert apply_pointer_preset(base, None) == base
+    assert set(POINTER_PRESETS) == {"precise", "normal", "fast"}
+
+    def travel(name):
+        disp = Dispatcher(NullSink(), apply_pointer_preset(base, name))
+        a = disp._map_to_screen((0.45, 0.5, 0.0))
+        b = disp._map_to_screen((0.55, 0.5, 0.0))
+        return abs(b[0] - a[0])
+
+    slow, mid, fast = travel("precise"), travel("normal"), travel("fast")
+    assert slow < mid < fast, (slow, mid, fast)
+    print("ok presets: precise travels least, fast travels most")
+
+
 def main():
     from unittest.mock import patch
 

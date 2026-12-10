@@ -552,6 +552,38 @@ class PyAutoSink:
         pyautogui.hotkey(*keys, _pause=False)
 
 
+# --------------------------------------------------------------------------
+# Pointer response: gain, smoothing and deadzone (the "hard to control" knobs)
+# --------------------------------------------------------------------------
+# `sensitivity` is how far the cursor travels per unit of hand movement;
+# `smoothing` is the EMA factor (higher = steadier but laggier);
+# `pointer_deadzone` drops hand jitter smaller than that, in normalized frame
+# units (0.008 is about 8 mm on an arm's-length frame);
+# `pointer_gain_center` / `pointer_gain_edge` shape the response, so the middle
+# of the frame can be fine while the edges travel fast.
+POINTER_PRESETS: Dict[str, Dict[str, float]] = {
+    "precise": {"sensitivity": 1.0, "smoothing": 0.55, "pointer_deadzone": 0.012,
+                "pointer_gain_center": 0.85, "pointer_gain_edge": 1.25},
+    "normal": {"sensitivity": 1.4, "smoothing": 0.35, "pointer_deadzone": 0.008,
+               "pointer_gain_center": 1.0, "pointer_gain_edge": 1.0},
+    "fast": {"sensitivity": 2.1, "smoothing": 0.20, "pointer_deadzone": 0.005,
+             "pointer_gain_center": 1.1, "pointer_gain_edge": 1.35},
+}
+
+
+def apply_pointer_preset(cfg: dict, name: Optional[str]) -> dict:
+    """Return a copy of `cfg` with a named pointer preset applied.
+
+    An unknown or missing name leaves the config alone, so a stale config.json
+    can never break startup. `custom` means "the values in the file are already
+    what I want" and is likewise a no-op."""
+    out = dict(cfg)
+    preset = POINTER_PRESETS.get(str(name).lower()) if name else None
+    if preset:
+        out.update(preset)
+    return out
+
+
 class NullSink:
     """Records actions instead of performing them (used by the test suite)."""
 
@@ -586,6 +618,7 @@ class Dispatcher:
         self.mode = cfg.get("start_mode", "mouse")
         self._paused = False
         self._smooth: Optional[Tuple[float, float]] = None
+        self._last_norm: Optional[Tuple[float, float]] = None  # deadzone anchor
         self.active_window = ""      # foreground window title, shown on the HUD
         self._drag_down = False        # we sent mouseDown and still owe a mouseUp
         self._click_pos: Optional[Tuple[float, float]] = None
@@ -620,6 +653,7 @@ class Dispatcher:
             self._end_drag()
         finally:
             self._smooth = None
+            self._last_norm = None
             self._click_pos = None
             self._fist_armed_until = 0.0
             self.notice = ""
@@ -640,16 +674,48 @@ class Dispatcher:
             return state.landmarks[INDEX_MCP]
         return state.index_tip
 
+    def _apply_deadzone(self, nx: float, ny: float) -> Tuple[float, float]:
+        """Ignore hand movement smaller than `pointer_deadzone`.
+
+        A hand held still still jitters a few millimetres, and mapped across a
+        whole screen that jitter is a shaky cursor. Movement inside the deadzone
+        is dropped and the anchor stays put, so slow drift still leaves it after
+        a frame or two; movement beyond it keeps its full distance minus the
+        deadzone, so the cursor never jumps as it leaves.
+        """
+        deadzone = float(self.cfg.get("pointer_deadzone", 0.0))
+        if deadzone <= 0.0 or self._last_norm is None:
+            self._last_norm = (nx, ny)
+            return nx, ny
+        dx = nx - self._last_norm[0]
+        dy = ny - self._last_norm[1]
+        distance = math.hypot(dx, dy)
+        if distance <= deadzone:
+            return self._last_norm
+        scale = (distance - deadzone) / distance
+        moved = (self._last_norm[0] + dx * scale, self._last_norm[1] + dy * scale)
+        self._last_norm = moved
+        return moved
+
     def _map_to_screen(self, tip: Point) -> Tuple[float, float]:
+        # The deadzone works on the raw frame position, so its size means the
+        # same thing everywhere in the picture.
+        nx, ny = self._apply_deadzone(float(tip[0]), float(tip[1]))
         m = float(self.cfg["control_margin"])
-        nx = (tip[0] - m) / max(1e-6, 1 - 2 * m)
-        ny = (tip[1] - m) / max(1e-6, 1 - 2 * m)
+        nx = (nx - m) / max(1e-6, 1 - 2 * m)
+        ny = (ny - m) / max(1e-6, 1 - 2 * m)
         nx = min(max(nx, 0.0), 1.0)
         ny = min(max(ny, 0.0), 1.0)
         sens = float(self.cfg["sensitivity"])
+        # Gain: how far the cursor travels per unit of hand movement, and it can
+        # be shaped so the middle of the frame is fine and the edges are fast.
+        gain_center = float(self.cfg.get("pointer_gain_center", 1.0))
+        gain_edge = float(self.cfg.get("pointer_gain_edge", 1.0))
+        radius = min(1.0, math.hypot(nx - 0.5, ny - 0.5) / 0.5)  # 0 centre, 1 corner
+        gain = gain_center + (gain_edge - gain_center) * radius
         # Sensitivity expands movement around the screen center.
-        sx = 0.5 + (nx - 0.5) * sens
-        sy = 0.5 + (ny - 0.5) * sens
+        sx = 0.5 + (nx - 0.5) * sens * gain
+        sy = 0.5 + (ny - 0.5) * sens * gain
         # Stay outside the app's own corner zone: PyAutoGUI's fail-safe fires on
         # the corner pixels, and run()'s corner guard fires inside a small zone
         # around them, so the app must never be able to drive the pointer there
@@ -670,6 +736,7 @@ class Dispatcher:
     def handle(self, events: List[GestureEvent], state: HandState) -> None:
         if not state.found:
             self._smooth = None  # the next appearance must not glide from a stale spot
+            self._last_norm = None  # ...and must not be deadzoned against it either
         if self._fist_armed_until and time.monotonic() > self._fist_armed_until:
             self._fist_armed_until = 0.0
             self.notice = ""

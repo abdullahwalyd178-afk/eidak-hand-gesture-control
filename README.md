@@ -79,6 +79,37 @@ Press **M** to switch. | اضغط حرف **M** للتبديل.
 
 **Q** quit · **M** switch mouse/video mode · **P** pause · **+ / −** cursor sensitivity
 
+## Pointer feel | إحساس المؤشر
+
+The cursor response is adjustable, and the values it is using are printed at
+startup and written to `eidak.log`, so a report like "too fast" can be turned
+into a setting.
+
+```bat
+Eidak.exe --preset precise     :: slow and steady, for fine aiming
+Eidak.exe --preset normal      :: the default
+Eidak.exe --preset fast        :: long reach across the screen
+Eidak.exe --smoothing 0.5      :: steadier cursor, a little more lag
+Eidak.exe --deadzone 0.02      :: ignore more hand shake
+```
+
+| Key in `config.json` | What it does | Default |
+|---|---|---|
+| `sensitivity` | how far the cursor travels per unit of hand movement | `1.4` |
+| `smoothing` | 0–1, higher = steadier but laggier | `0.35` |
+| `pointer_deadzone` | hand movement smaller than this moves nothing (~8 mm at arm's length) | `0.008` |
+| `pointer_gain_center` | gain near the middle of the frame (fine control) | `1.0` |
+| `pointer_gain_edge` | gain near the edges (fast travel) | `1.0` |
+| `pointer_preset` | which preset these values came from: `precise`, `normal`, `fast`, `custom` | `normal` |
+
+Command-line flags apply to that run only. To keep a preset, set
+`pointer_preset` in `config.json`; a value you tune by hand in the same file
+still wins over the preset.
+
+اختصار بالعربي: لو المؤشر سريع أوي استخدم `Eidak.exe --preset precise`، ولو بطيء
+استخدم `--preset fast`. القيم اللي شغالة بتتطبع أول ما البرنامج يفتح وبتتكتب في
+`eidak.log`، فتقدر تقول لي الرقم وأنا أظبطه.
+
 ## Camera reliability | معالجة مشاكل الكاميرا
 
 Built specifically to survive flaky cameras:

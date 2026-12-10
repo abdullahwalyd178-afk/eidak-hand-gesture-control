@@ -48,7 +48,12 @@ Pushing a `v*` tag starts the **Release** workflow, which:
    ```
    Eidak.exe --list-cameras    list every camera with its resolution and kind
    Eidak.exe --camera 0        start on camera 0 for this run only
+   Eidak.exe --preset precise  slower, steadier cursor (or normal, fast)
    ```
+
+   The cursor response is the other common complaint, so the notes should say
+   the feel can be changed without editing files, and that the values in use are
+   printed at startup and written to `eidak.log`.
 
 ## 4. 👤 Human only: real-hardware test | اختبار بشري على عتاد حقيقي
 
@@ -58,6 +63,9 @@ extracted folder and check:
 - [ ] The app starts and finds the camera without the Python installer.
 - [ ] `Eidak.exe --list-cameras` prints one line per camera with its resolution
       and kind, and the `--camera N` line it suggests actually starts the app.
+- [ ] `Eidak.exe --preset precise` and `--preset fast` visibly change how far the
+      cursor moves for the same hand movement, and the startup log line shows the
+      matching values.
 - [ ] With a virtual camera installed (OBS or a phone-link app) and its host app
       closed, the automatic scan skips it and says so instead of stopping on its
       "camera not available" still image.
