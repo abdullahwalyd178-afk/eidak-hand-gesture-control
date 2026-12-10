@@ -110,6 +110,36 @@ still wins over the preset.
 استخدم `--preset fast`. القيم اللي شغالة بتتطبع أول ما البرنامج يفتح وبتتكتب في
 `eidak.log`، فتقدر تقول لي الرقم وأنا أظبطه.
 
+## Swipes and gesture feedback | السوايب وتفاعل الإيماءات
+
+Video-mode swipes were the hardest thing to get right, so the thresholds are
+adjustable and every decision is logged.
+
+```bat
+Eidak.exe --swipe-preset slow     :: a calm, small hand movement
+Eidak.exe --swipe-preset normal   :: the default
+Eidak.exe --swipe-preset fast     :: a quick flick only
+```
+
+| Key in `config.json` | What it does | Default |
+|---|---|---|
+| `swipe_min_travel` | how much of the frame the hand must cross | `0.18` |
+| `swipe_window_sec` | how long it has to cross it | `0.40` |
+| `swipe_axis_ratio` | how straight the swipe must be (other axis share) | `0.70` |
+| `swipe_span_ratio` | share of the window observed before deciding | `0.60` |
+| `pointer_min_index_reach` | how far the index must be out to count as a point | `1.45` |
+| `pointer_confirm_frames` | frames the point pose must hold before the cursor moves | `3` |
+| `gesture_lockout_sec` | silence after a gesture, so one pose cannot fire two | `0.25` |
+
+The HUD shows `HAND: <pose>` next to the mode, so a gesture that does not fire
+can be told apart from one that is not recognised at all, and `eidak.log` has a
+line for every recognised gesture and every rejected swipe (travel, elapsed
+time, reason).
+
+اختصار بالعربي: لو السوايب مش بيتحرك بسهولة استخدم `Eidak.exe --swipe-preset slow`،
+ولو بيتحرك بالغلط استخدم `--swipe-preset fast`. شوف كلمة `HAND:` في الشاشة عشان
+تعرف البرنامج شايف إيدك إزاي، ولو حاجة مش شغالة ابعتلي آخر سطور من `eidak.log`.
+
 ## Camera reliability | معالجة مشاكل الكاميرا
 
 Built specifically to survive flaky cameras:
