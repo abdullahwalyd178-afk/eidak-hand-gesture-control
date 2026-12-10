@@ -6,6 +6,74 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+
+Fixes from the code review Abdullah forwarded on Dec 10 2026.
+
+### Fixed
+- **Reaching a screen corner no longer closes the app.** The cursor was mapped
+  4 px from the edge while the corner fail-safe fired inside the last 10 px, so
+  aiming at a window's X or the Start button quit Eidak. The cursor now stays at
+  least 12 px inside the screen (`edge_margin_px`), the corner zone is 3 px
+  (`failsafe_zone_px`), and a corner hit **pauses** (releasing any held mouse
+  button) instead of exiting. A config.json saved by an older version with
+  `edge_margin_px: 4` is corrected automatically.
+- **Startup failures are visible.** Errors used to print to a console that closed
+  with the process, which looked like "the program does not open". They now go to
+  `eidak.log` and to a Windows message box that stays until dismissed.
+- **A read-only install folder no longer stops startup.** When the log cannot be
+  written next to the exe (Program Files), Eidak logs to
+  `%LOCALAPPDATA%\Eidak` and keeps running.
+- **A frozen camera recovers.** Identical frames used to be reported once and
+  then accepted again forever, so a frozen driver never reconnected. The handle
+  is now released and the camera reopened.
+- **`--camera`, `--mode` and `--sensitivity` are one-off.** They were saved into
+  `config.json` as if the user had chosen them, with no way back. New
+  `--reset-config` deletes `config.json` and starts from the defaults.
+- **Video mode no longer freezes the cursor** when the focused window is not a
+  known video player, which left no way to click the player into focus. Only the
+  media keys stay gated.
+- **One open hand does one thing.** A palm held for 1.5 s pressed play/pause and
+  then also paused the app. The long-palm pause gesture is gone; the palm fires
+  once and **P** pauses.
+- **A second launch no longer opens a second window.** Clicking the icon again
+  while Eidak was starting opened another window that could not get the camera
+  and showed the driver's "camera not available" placeholder, which reads as a
+  crash. A second launch now restores and focuses the running window and exits.
+- **MediaPipe's startup banner is hidden.** "Created TensorFlow Lite XNNPACK
+  delegate" and "Feedback manager requires a model with a single signature
+  inference" are harmless, but they read as errors. Eidak now silences that
+  native stderr chatter around MediaPipe startup and keeps its own messages.
+- **Slow scrolling works.** The per-frame delta was truncated to an integer, so
+  a slow two-finger scroll moved nothing. Fractions now accumulate into whole
+  wheel steps.
+- **Finger detection no longer depends on how high the fingertip is on screen.**
+  A tilted open hand read as a fist (and a tilted fist as an open hand).
+  Extension is measured from the wrist, so rotation does not matter.
+- **`--diagnose` keeps its report.** It was written inside PyInstaller's
+  temporary folder, which is deleted on exit; it now goes next to the exe, with a
+  writable fallback.
+- `docs/MEDIAPIPE_MIGRATION.md` said `0.10.14` was the last release with
+  `mp.solutions.hands`. It is `0.10.21` (0.10.14 is no longer on PyPI and 0.10.30
+  dropped the API).
+
+### Changed
+- The Windows build is now **onedir** instead of a single 240 MB exe: it starts
+  without unpacking itself into a temp folder on every launch. The release ships
+  `Eidak-windows-x64.zip` (extract it, then run `Eidak\Eidak.exe`) plus a
+  `.sha256` file next to it.
+- `jax`, `jaxlib` and `scipy` are excluded from the build. `matplotlib` is not:
+  MediaPipe's `drawing_utils` imports it for the overlay.
+
+### Added
+- **`--selftest`**: loads the MediaPipe Hands solution, processes a frame and
+  draws the overlay, then exits. CI runs it on the packaged exe on Windows, so a
+  build that shipped without MediaPipe's model files fails there instead of on
+  the user's machine. `--help` never loads MediaPipe and could not catch that.
+- **`--reset-config`**: delete `config.json` and start from the defaults.
+- The Windows package job now builds with `--collect-all mediapipe`, like the
+  release job does.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

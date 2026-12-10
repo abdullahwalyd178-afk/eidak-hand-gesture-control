@@ -120,7 +120,8 @@ def test_cli_rejects_invalid_overrides():
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
             hgc.CONFIG_PATH = os.path.join(tmpdir, "config.json")
-            hgc.run = lambda cfg: calls.append(dict(cfg)) or 0
+            hgc.run = lambda cfg, persist_skip=None: calls.append(
+                (dict(cfg), dict(persist_skip or {}))) or 0
             invalid = [
                 (["--camera", "-1"], "negative camera index rejected"),
                 (["--camera", "17"], "camera index above range rejected"),
@@ -136,12 +137,111 @@ def test_cli_rejects_invalid_overrides():
                 else:
                     raise AssertionError(label)
             hgc.main(["--camera", "2", "--sensitivity", "2.0"])
+            got, skip = calls[-1]
             check("valid CLI overrides reach run",
-                  calls[-1]["camera_index"] == 2 and calls[-1]["camera_strict"]
-                  and calls[-1]["sensitivity"] == 2.0)
+                  got["camera_index"] == 2 and got["camera_strict"]
+                  and got["sensitivity"] == 2.0)
+            check("CLI overrides are flagged as one-off",
+                  set(skip) == {"camera_index", "camera_strict", "sensitivity"}
+                  and skip["camera_index"] == hgc.DEFAULT_CONFIG["camera_index"]
+                  and skip["camera_strict"] is False)
     finally:
         hgc.CONFIG_PATH = original_path
         hgc.run = original_run
+
+
+def test_cli_overrides_are_not_written_to_config():
+    """`--camera 2` used to be saved as a permanent setting with no way back
+    (review item): a one-off flag must not rewrite config.json."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "config.json")
+        original_path = hgc.CONFIG_PATH
+        original_run = hgc.run
+        try:
+            hgc.CONFIG_PATH = path
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"sensitivity": 1.9, "start_mode": "media"}, fh)
+            captured = {}
+
+            def fake_run(cfg, persist_skip=None):
+                captured["cfg"] = dict(cfg)
+                captured["skip"] = dict(persist_skip or {})
+                # what run() does in its finally block
+                hgc.save_config(hgc._config_to_save(cfg, persist_skip))
+                return 0
+
+            hgc.run = fake_run
+            hgc.main(["--camera", "2", "--mode", "mouse", "--sensitivity", "2.5"])
+            with open(path, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+            check("one-off flags still take effect for the run",
+                  captured["cfg"]["camera_index"] == 2
+                  and captured["cfg"]["start_mode"] == "mouse"
+                  and captured["cfg"]["sensitivity"] == 2.5)
+            check("camera index from the CLI is not persisted", "camera_index" not in saved)
+            check("camera_strict from the CLI is not persisted", "camera_strict" not in saved)
+            check("mode from the CLI does not overwrite the saved mode",
+                  saved.get("start_mode") == "media")
+            check("sensitivity from the CLI keeps the saved value",
+                  saved.get("sensitivity") == 1.9)
+        finally:
+            hgc.CONFIG_PATH = original_path
+            hgc.run = original_run
+
+
+def test_reset_config_removes_the_file():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "config.json")
+        original_path = hgc.CONFIG_PATH
+        original_run = hgc.run
+        try:
+            hgc.CONFIG_PATH = path
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"camera_index": 3}, fh)
+            hgc.run = lambda cfg, persist_skip=None: 0
+            hgc.main(["--reset-config"])
+            check("--reset-config deletes config.json", not os.path.exists(path))
+            hgc.main(["--reset-config"])  # no file: must not crash
+            check("--reset-config with no file is harmless", True)
+        finally:
+            hgc.CONFIG_PATH = original_path
+            hgc.run = original_run
+
+
+def test_main_exits_quietly_when_eidak_is_already_running():
+    """A repeated launch focuses the running window and returns 0 - it must not
+    start a second camera loop."""
+    original_guard = hgc._single_instance_ok
+    original_focus = hgc._focus_existing_window
+    original_run = hgc.run
+    ran = []
+    try:
+        hgc._single_instance_ok = lambda: False
+        hgc._focus_existing_window = lambda: True
+        hgc.run = lambda cfg, persist_skip=None: ran.append(1) or 0
+        code = hgc.main([])
+        check("second launch returns 0", code == 0)
+        check("second launch never starts the camera loop", ran == [])
+        hgc._focus_existing_window = lambda: False
+        check("second launch without a window to focus still exits quietly",
+              hgc.main([]) == 0 and ran == [])
+    finally:
+        hgc._single_instance_ok = original_guard
+        hgc._focus_existing_window = original_focus
+        hgc.run = original_run
+
+
+def test_edge_margin_cannot_be_smaller_than_the_corner_zone():
+    """A config saved by an older version carries edge_margin_px 4, which put the
+    pointer inside the corner zone the app treats as a fail-safe hit."""
+    check("old 4 px edge margin is replaced by the new default",
+          validated(edge_margin_px=4)["edge_margin_px"] == hgc.DEFAULT_CONFIG["edge_margin_px"])
+    check("default edge margin stays outside the corner zone",
+          hgc.DEFAULT_CONFIG["edge_margin_px"] > hgc.DEFAULT_CONFIG["failsafe_zone_px"])
+    check("sane edge margin is kept", validated(edge_margin_px=20)["edge_margin_px"] == 20)
+    check("corner zone is an integer pixel count",
+          validated(failsafe_zone_px=2.5)["failsafe_zone_px"]
+          == hgc.DEFAULT_CONFIG["failsafe_zone_px"])
 
 
 def main():
@@ -151,6 +251,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmpdir:
         test_load_config_files(tmpdir)
     test_cli_rejects_invalid_overrides()
+    test_cli_overrides_are_not_written_to_config()
+    test_reset_config_removes_the_file()
+    test_main_exits_quietly_when_eidak_is_already_running()
+    test_edge_margin_cannot_be_smaller_than_the_corner_zone()
     print("ALL TESTS PASSED")
 
 

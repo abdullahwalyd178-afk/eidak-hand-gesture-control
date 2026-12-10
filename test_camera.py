@@ -160,6 +160,31 @@ def test_freeze_detection():
     m._same_since = time.time() - 1.0
     ok3, _, status3 = m.read()
     check("frozen stream detected", ok3 is False and "froze" in status3)
+    check("frozen camera handle is dropped, not kept", m.cap is None)
+
+    # a frozen stream must actually go through the reopen path: with a working
+    # cv2 it reopens the same camera, and the frozen handle is released first
+    # (it used to stay open forever and keep returning the frozen picture).
+    if cam.cv2 is not None:
+        m3 = cam.CameraManager(dict(cfg))
+        released = {"n": 0}
+
+        class FrozenCap2:
+            def read(self):
+                return True, frozen.copy()
+
+            def release(self):
+                released["n"] += 1
+
+        m3.cap = FrozenCap2()
+        m3.active_index = 0
+        m3.active_backend = 0
+        m3.read()
+        m3.read()
+        m3._same_since = time.time() - 1.0
+        ok5, _, status5 = m3.read()
+        check("frozen stream reports a reconnect", ok5 is False and "froze" in status5)
+        check("frozen handle released before the reopen", released["n"] == 1)
 
     # a changing picture must NOT trigger freeze detection
     m2 = cam.CameraManager(dict(cfg))
@@ -325,6 +350,52 @@ def test_diagnostics_reports_grayscale_camera_as_skipped():
         cam.CameraManager._backends = original_backends
         cam.cv2.VideoCapture = original_capture
         cam._write_report = original_report
+
+
+def test_report_goes_next_to_the_executable_when_frozen():
+    """A frozen build must not write camera-report.txt into PyInstaller's
+    temporary folder, which is deleted the moment the app exits (review item)."""
+    import sys as _sys
+    had_frozen = hasattr(_sys, "frozen")
+    original_executable = _sys.executable
+    original_dir = cam._app_dir()
+    fake_exe = os.path.join(os.sep, "fake", "app", "Eidak.exe")
+    expected = os.path.dirname(os.path.abspath(fake_exe))
+    try:
+        _sys.frozen = True
+        _sys.executable = fake_exe
+        check("frozen report dir follows the executable", cam._app_dir() == expected)
+    finally:
+        _sys.executable = original_executable
+        if not had_frozen:
+            del _sys.frozen
+    check("source report dir is the script folder", cam._app_dir() == original_dir)
+
+
+def test_report_falls_back_when_the_app_folder_is_read_only():
+    """Program Files is not writable: the report must land somewhere, not vanish."""
+    import tempfile
+    original_app_dir = cam._app_dir
+    original_gettempdir = cam.tempfile.gettempdir
+    home = os.path.expanduser("~")
+    stray = os.path.join(home, "camera-report.txt")
+    had_stray = os.path.exists(stray)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        try:
+            cam._app_dir = lambda: os.path.join(tmpdir, "program files", "eidak")
+            cam.tempfile.gettempdir = lambda: tmpdir
+            cam._write_report(["line one", "line two"])
+        finally:
+            cam._app_dir = original_app_dir
+            cam.tempfile.gettempdir = original_gettempdir
+        written = os.path.join(tmpdir, "camera-report.txt")
+        check("unwritable app folder falls back to a writable one",
+              os.path.exists(written))
+        if os.path.exists(written):
+            with open(written, "r", encoding="utf-8") as fh:
+                check("fallback report has the full text", "line two" in fh.read())
+    if not had_stray and os.path.exists(stray):
+        os.remove(stray)
 
 
 def main():

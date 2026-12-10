@@ -17,6 +17,7 @@ Requires Python 3.9 - 3.12.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import logging.handlers
@@ -122,14 +123,18 @@ DEFAULT_CONFIG = {
     "start_mode": "mouse",         # mouse | media
     "show_landmarks": True,
     "low_light_threshold": 35,
-    "edge_margin_px": 4,           # keep cursor off exact corners (fail-safe)
+    # Keep the pointer this far from every screen edge. It must stay larger than
+    # failsafe_zone_px, or the app drives the pointer into its own corner guard.
+    "edge_margin_px": 12,
+    # Corner guard: the pointer inside this many pixels of a screen corner
+    # releases everything and PAUSES (it used to quit the app).
+    "failsafe_zone_px": 3,
     # --- stabilizer (anti false-positive layer, see gestures.HandStabilizer) ---
     "stab_window_frames": 5,       # majority vote over the last N frames
     "pinch_release_ratio": 0.50,   # pinch hysteresis: enters at pinch_ratio, leaves above this
     "pinch_confirm_frames": 2,     # a pinch must persist this many frames to count
     "settle_sec": 0.35,            # ignore gestures right after the hand appears
     "lost_grace_sec": 0.15,        # tolerate short tracking dropouts
-    "pause_hold_sec": 1.5,         # long open-palm hold = pause/resume in video mode
 }
 
 def _app_dir() -> str:
@@ -144,6 +149,124 @@ def _app_dir() -> str:
 
 
 CONFIG_PATH = os.path.join(_app_dir(), "config.json")
+
+# The preview window's title. Also how a second launch finds the running window
+# to bring it back to the front.
+WINDOW_TITLE = "Eidak - Hand Gesture PC Control"
+
+_INSTANCE_MUTEX = None      # Windows named mutex handle, kept for the process life
+_INSTANCE_LOCK_FD = None    # non-Windows lock-file descriptor
+_INSTANCE_HELD = False      # this process already owns the single-instance lock
+
+
+def _focus_existing_window(title: str = WINDOW_TITLE) -> bool:
+    """Bring the already-running Eidak window to the front (Windows only)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, title)
+        if not hwnd:
+            return False
+        user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
+def _single_instance_ok(name: str = "EidakHandGestureControl") -> bool:
+    """True when this process is the only Eidak running.
+
+    Clicking the icon again while Eidak is starting (it takes a few seconds to
+    find the camera) used to open a second window that could not get the camera
+    and showed the driver's "camera not available" placeholder instead - which
+    reads as a crash. A second launch now just focuses the first window.
+    """
+    global _INSTANCE_MUTEX, _INSTANCE_LOCK_FD, _INSTANCE_HELD
+    if _INSTANCE_HELD:      # already the running instance (re-entrant, e.g. in tests)
+        return True
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = kernel32.CreateMutexW(None, True, name)
+            if not handle:
+                return True                    # cannot tell: never block the user
+            if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+                kernel32.CloseHandle(handle)
+                return False
+            _INSTANCE_MUTEX = handle           # released when the process exits
+            _INSTANCE_HELD = True
+            return True
+        except Exception:
+            return True
+    try:
+        import fcntl
+        import tempfile
+        path = os.path.join(tempfile.gettempdir(), "eidak-instance.lock")
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        _INSTANCE_LOCK_FD = fd
+        _INSTANCE_HELD = True
+        return True
+    except Exception:
+        return True
+
+
+@contextlib.contextmanager
+def _quiet_native_stderr():
+    """Hide MediaPipe's native stderr chatter while it starts up.
+
+    The C++ layer prints "Created TensorFlow Lite XNNPACK delegate" and
+    "Feedback manager requires a model with a single signature inference.
+    Disabling support for feedback tensors." - both harmless, and both look like
+    an error to anyone reading the console (review item). Python-level failures
+    still raise and are logged, and stderr is restored on the way out.
+    """
+    try:
+        sys.stderr.flush()
+        saved = os.dup(2)
+    except Exception:
+        yield
+        return
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, 2)
+        os.close(devnull)
+        yield
+    finally:
+        try:
+            os.dup2(saved, 2)
+        finally:
+            os.close(saved)
+
+
+def _log_fallback_dir() -> str:
+    """A writable folder for the log when the app's own folder is read-only
+    (the exe sitting in Program Files, for example)."""
+    candidates = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(os.path.join(local, "Eidak"))
+    candidates.append(os.path.join(os.path.expanduser("~"), ".eidak"))
+    try:
+        import tempfile
+        candidates.append(os.path.join(tempfile.gettempdir(), "Eidak"))
+    except Exception:
+        pass
+    for folder in candidates:
+        try:
+            os.makedirs(folder, exist_ok=True)
+            return folder
+        except Exception:
+            continue
+    return ""
 
 # Sane ranges for numeric config keys (inclusive). A merged user value
 # outside its range is rejected by validate_config, not silently trusted.
@@ -171,13 +294,13 @@ _CONFIG_RANGES = {
     "pinch_ratio": (0.0, 1.0),
     "camera_reconnect_max_sec": (1, 300),
     "low_light_threshold": (0, 255),
-    "edge_margin_px": (0, 100),
+    "edge_margin_px": (12, 100),
+    "failsafe_zone_px": (1, 20),
     "stab_window_frames": (1, 30),
     "pinch_release_ratio": (0.0, 1.0),
     "pinch_confirm_frames": (1, 10),
     "settle_sec": (0.0, 3.0),
     "lost_grace_sec": (0.0, 3.0),
-    "pause_hold_sec": (0.1, 10.0),
 }
 
 # Keys whose values must be whole numbers (a float is accepted only when it
@@ -185,7 +308,7 @@ _CONFIG_RANGES = {
 _CONFIG_INT_KEYS = {
     "camera_index", "frame_width", "frame_height", "max_num_hands",
     "low_light_threshold", "edge_margin_px", "stab_window_frames",
-    "pinch_confirm_frames",
+    "pinch_confirm_frames", "failsafe_zone_px",
 }
 
 _CONFIG_CHOICES = {
@@ -314,31 +437,110 @@ LOG_PATH = os.path.join(_app_dir(), "eidak.log")
 
 def _setup_logging() -> logging.Logger:
     """Rotating log file (item 16): recurring problems become diagnosable after
-    the fact instead of living only in a closed console window."""
+    the fact instead of living only in a closed console window.
+
+    A read-only install folder (Program Files) used to make this raise
+    PermissionError and kill startup before the camera was even tried (review
+    item), so a failing log file now falls back to a per-user folder and finally
+    to a no-op handler: logging must never be the reason the app will not open."""
     logger = logging.getLogger("eidak")
-    if not logger.handlers:
-        logger.setLevel(logging.INFO)
-        handler = logging.handlers.RotatingFileHandler(
-            LOG_PATH, maxBytes=512 * 1024, backupCount=2, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    if logger.handlers:
+        return logger
+    logger.setLevel(logging.INFO)
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    for folder in (_app_dir(), _log_fallback_dir()):
+        if not folder:
+            continue
+        path = os.path.join(folder, "eidak.log")
+        try:
+            handler = logging.handlers.RotatingFileHandler(
+                path, maxBytes=512 * 1024, backupCount=2, encoding="utf-8")
+        except Exception:
+            continue
+        handler.setFormatter(formatter)
         logger.addHandler(handler)
+        logger.log_path = path
+        return logger
+    logger.addHandler(logging.NullHandler())
+    logger.log_path = ""
     return logger
 
 
-def _failsafe_corner_hit() -> bool:
+def _report_fatal(message: str, log: Optional[logging.Logger] = None) -> None:
+    """Surface a startup/runtime failure where the user can actually see it.
+
+    A double-clicked Eidak.exe owns a console window that disappears the moment
+    the process exits, so the old `print()`-and-return left him with "the program
+    does not open" and no reason (review item). Log it, print it, and on Windows
+    show a message box that stays on screen until it is dismissed."""
+    text = str(message).strip() or "Eidak stopped: unknown error"
+    if log is not None:
+        try:
+            log.error(text.replace("\n", " | "))
+        except Exception:
+            pass
+    print(text)
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, text, "Eidak - error", 0x10)
+        except Exception:
+            pass
+    if getattr(sys, "frozen", False):
+        try:
+            if sys.stdin is not None and sys.stdin.isatty():
+                input("Press Enter to close this window...")
+        except Exception:
+            pass
+
+
+class CornerGuard:
+    """Latch for the corner fail-safe: fires once per entry into the zone.
+
+    Without the latch, a pointer parked in a corner re-fired the guard on every
+    frame and printed the same message thirty times a second."""
+
+    def __init__(self) -> None:
+        self._latched = False
+
+    def check(self, in_zone: bool) -> bool:
+        """True exactly once for each fresh entry into the corner zone."""
+        if in_zone:
+            if self._latched:
+                return False
+            self._latched = True
+            return True
+        self._latched = False
+        return False
+
+
+def _failsafe_corner_hit(zone_px: int = 3) -> bool:
     """pyautogui's FAILSAFE only fires on its own calls; a user slamming the mouse
     into a corner between calls would not trip it. Check once per frame (item 3a)."""
     try:
         x, y = pyautogui.position()
         w, h = pyautogui.size()
-        margin = 10  # corner zone in px
+        margin = max(1, int(zone_px))  # corner zone in px
         return (x <= margin and y <= margin) or (x >= w - 1 - margin and y <= margin) \
             or (x <= margin and y >= h - 1 - margin) or (x >= w - 1 - margin and y >= h - 1 - margin)
     except Exception:
         return False
 
 
-def run(cfg: dict) -> int:
+def _config_to_save(cfg: dict, persist_skip: Optional[dict] = None) -> dict:
+    """The config as it should be written to config.json.
+
+    `--camera`, `--mode` and `--sensitivity` are one-off overrides: they used to
+    be saved as if the user had chosen them, so a single `--camera 2` test run
+    pinned the app to camera 2 for every later launch with no way back (review
+    item). `persist_skip` maps each overridden key to the value it had before."""
+    saved = dict(cfg)
+    for key, original in (persist_skip or {}).items():
+        saved[key] = original
+    return saved
+
+
+def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
     log = _setup_logging()
     missing = []
     if cv2 is None:
@@ -346,29 +548,38 @@ def run(cfg: dict) -> int:
     if mp is None:
         missing.append("mediapipe")
     if missing:
-        print("Missing packages: " + ", ".join(missing))
-        print("Install them with:  pip install -r requirements.txt")
+        _report_fatal("Missing packages: " + ", ".join(missing)
+                      + "\nInstall them with:  pip install -r requirements.txt", log)
         return 1
     if pyautogui is None:
-        print("pyautogui could not start (no display?). The app needs a desktop session.")
+        _report_fatal("pyautogui could not start (no display?). The app needs a desktop session.",
+                      log)
         return 1
 
     camera = CameraManager(cfg)
     print("Looking for a working camera...")
     if not camera.open(progress=lambda msg: print("  " + msg)):
-        print("Could not open any camera.")
+        lines = ["Could not open any camera."]
         if camera.failure_kind == OPENED_NO_FRAMES:
-            print("A camera was found but delivered no frames.")
-            print("  - close other apps that use the camera (Zoom/Teams/Camera app)")
-            print("  - " + PRIVACY_HINT)
+            lines += [
+                "A camera was found but delivered no frames.",
+                "  - close other apps that use the camera (Zoom/Teams/Camera app)",
+                "  - " + PRIVACY_HINT,
+            ]
         elif camera.failure_kind == BLACK_FRAMES:
-            print("The camera only sends black or grayscale frames - check the lens cover;")
-            print("an IR-only camera (e.g. Windows Hello) cannot be used for hand tracking.")
+            lines += [
+                "The camera only sends black or grayscale frames - check the lens cover;",
+                "an IR-only camera (e.g. Windows Hello) cannot be used for hand tracking.",
+            ]
         else:
-            print("No usable camera was detected - check the cable / drivers, that no other")
-            print("app is using the webcam, and the Windows camera privacy settings.")
-        print("Run  python hand_gesture_control.py --diagnose  for a full camera report.")
-        log.warning("camera open failed: %s (%s)", camera.failure_kind or NO_DEVICE, camera.last_error)
+            lines += [
+                "No usable camera was detected - check the cable / drivers, that no other",
+                "app is using the webcam, and the Windows camera privacy settings.",
+            ]
+        lines.append("Run  python hand_gesture_control.py --diagnose  for a full camera report.")
+        log.warning("camera open failed: %s (%s)", camera.failure_kind or NO_DEVICE,
+                    camera.last_error)
+        _report_fatal("\n".join(lines), log)
         return 1
     print(f"Camera {camera.active_index} via {camera.backend_name} is running.")
 
@@ -380,20 +591,24 @@ def run(cfg: dict) -> int:
         sink = PyAutoSink()
         pipeline = GesturePipeline(cfg)
         dispatcher = Dispatcher(sink, cfg)
-        hands = mp.solutions.hands.Hands(
-            static_image_mode=False,
-            max_num_hands=int(cfg["max_num_hands"]),
-            min_detection_confidence=float(cfg["detection_confidence"]),
-            min_tracking_confidence=float(cfg["tracking_confidence"]),
-            model_complexity=0,  # lighter model: roughly halves CPU per frame (item 15)
-        )
+        with _quiet_native_stderr():
+            hands = mp.solutions.hands.Hands(
+                static_image_mode=False,
+                max_num_hands=int(cfg["max_num_hands"]),
+                min_detection_confidence=float(cfg["detection_confidence"]),
+                min_tracking_confidence=float(cfg["tracking_confidence"]),
+                model_complexity=0,  # lighter model: roughly halves CPU per frame (item 15)
+            )
+            # MediaPipe loads its models on the FIRST frame, and that is where the
+            # TFLite/absl chatter comes from. One throwaway frame here keeps the
+            # console clean and moves the model load off the user's first frame.
+            hands.process(np.zeros((480, 640, 3), dtype=np.uint8))
         drawing = mp.solutions.drawing_utils
         styles = mp.solutions.drawing_styles
-        window = "Eidak - Hand Gesture PC Control"
+        window = WINDOW_TITLE
         cv2.namedWindow(window, cv2.WINDOW_NORMAL)
     except Exception as exc:
         log.exception("startup initialization failed")
-        print(f"Could not initialize Eidak: {exc}")
         if hands is not None:
             try:
                 hands.close()
@@ -407,6 +622,7 @@ def run(cfg: dict) -> int:
             cv2.destroyAllWindows()
         except Exception:
             log.exception("failed to destroy OpenCV windows during startup cleanup")
+        _report_fatal(f"Could not initialize Eidak:\n{type(exc).__name__}: {exc}", log)
         return 1
 
     hotkey_registered = False
@@ -429,6 +645,23 @@ def run(cfg: dict) -> int:
             pass
         print(reason)
         log.warning("emergency stop: %s", reason)
+
+    def _pause_for_corner(reason: str) -> None:
+        """The pointer reached a screen corner. That used to quit the program, so
+        reaching for a window's X or the Start button closed Eidak (review item).
+        Release whatever is held and pause instead: the user resumes with an open
+        palm or by pressing P."""
+        try:
+            dispatcher.release_all(force=True)
+        except Exception:
+            pass
+        dispatcher.paused = True          # the setter clears notice, so set it after
+        dispatcher.notice = "PAUSED - pointer hit a screen corner (open palm or P to resume)"
+        print(reason)
+        log.warning("corner fail-safe: %s", reason)
+
+    corner_guard = CornerGuard()
+    corner_zone = int(cfg.get("failsafe_zone_px", 3))
 
     prev_t = time.time()
     fps = 0.0
@@ -504,14 +737,15 @@ def run(cfg: dict) -> int:
                 try:
                     dispatcher.handle(events, state)
                 except pyautogui.FailSafeException:
-                    # Never leave a held button or drag state behind on emergency stop;
-                    # a cleanup failure must not block the stop itself.
-                    _emergency_stop("Emergency stop triggered (mouse in screen corner).")
-                    break
+                    # pyautogui's own fail-safe fired (the physical mouse is in a
+                    # corner). Never leave a held button behind, and never quit:
+                    # pause so the app survives the corner (review item).
+                    _pause_for_corner("Paused: the mouse is in a screen corner.")
+                    continue
                 frame_errors = 0
             except pyautogui.FailSafeException:
-                _emergency_stop("Emergency stop triggered (mouse in screen corner).")
-                break
+                _pause_for_corner("Paused: the mouse is in a screen corner.")
+                continue
             except Exception:
                 frame_errors += 1
                 log.exception("frame processing error #%d", frame_errors)
@@ -520,10 +754,10 @@ def run(cfg: dict) -> int:
                     return 1
                 continue
 
-            # Per-frame fail-safe check: catches corner-slams between pyautogui calls (item 3a)
-            if _failsafe_corner_hit():
-                _emergency_stop("Emergency stop triggered (mouse in screen corner).")
-                break
+            # Per-frame corner guard: catches corner-slams between pyautogui calls
+            # (item 3a). It pauses once per entry, never quits.
+            if corner_guard.check(_failsafe_corner_hit(corner_zone)):
+                _pause_for_corner("Paused: the mouse is in a screen corner.")
 
             dt = now - prev_t
             prev_t = now
@@ -564,7 +798,7 @@ def run(cfg: dict) -> int:
             dispatcher.release_all(force=True)  # never leave a mouse button held down
         except Exception:
             pass
-        save_config(cfg)
+        save_config(_config_to_save(cfg, persist_skip))
         # Cleanup each resource independently: one failing close must not
         # prevent the camera or OpenCV windows from being released.
         if hands is not None:
@@ -593,6 +827,63 @@ def _window_closed(window: str) -> bool:
         return False
 
 
+def selftest() -> int:
+    """--selftest: prove this build can load MediaPipe's hand model and process a
+    frame, without a camera, a display or a mouse.
+
+    CI used to run only `Eidak.exe --help` on the packaged build, and --help
+    never touches MediaPipe: a build that shipped without MediaPipe's model data
+    passed the smoke test and then failed on the first real frame (review item).
+    """
+    if mp is None:
+        print("SELFTEST FAILED: mediapipe is not importable")
+        return 1
+    if cv2 is None:
+        print("SELFTEST FAILED: opencv is not importable")
+        return 1
+    try:
+        with _quiet_native_stderr():
+            hands = mp.solutions.hands.Hands(
+                static_image_mode=False,
+                max_num_hands=1,
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5,
+                model_complexity=0,
+            )
+        try:
+            frame = np.zeros((480, 640, 3), dtype=np.uint8)
+            for _ in range(3):
+                with _quiet_native_stderr():
+                    results = hands.process(frame)
+            _ = results.multi_hand_landmarks  # attribute must exist on a real result
+            # The overlay runs on every frame, and it pulls in MediaPipe's
+            # drawing_utils (and matplotlib underneath): draw once so a build
+            # that lost those files fails HERE and not on the user's screen.
+            from mediapipe.framework.formats import landmark_pb2
+            landmarks = landmark_pb2.NormalizedLandmarkList()
+            for i in range(21):
+                landmarks.landmark.add(x=0.3 + 0.02 * i, y=0.4 + 0.01 * i, z=0.0)
+            canvas = np.zeros((480, 640, 3), dtype=np.uint8)
+            mp.solutions.drawing_utils.draw_landmarks(
+                canvas,
+                landmarks,
+                mp.solutions.hands.HAND_CONNECTIONS,
+                mp.solutions.drawing_styles.get_default_hand_landmarks_style(),
+                mp.solutions.drawing_styles.get_default_hand_connections_style(),
+            )
+        finally:
+            hands.close()
+    except Exception as exc:
+        print(f"SELFTEST FAILED: {type(exc).__name__}: {exc}")
+        return 1
+    # The log is part of startup: a read-only folder must not stop the app.
+    log = _setup_logging()
+    log.info("selftest passed")
+    print(f"SELFTEST OK: MediaPipe Hands loaded and processed a frame. "
+          f"Log: {getattr(log, 'log_path', '') or 'unavailable (no-op handler)'}")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Eidak - hand gesture PC control")
     parser.add_argument("--mode", choices=["mouse", "media"], help="starting mode")
@@ -600,26 +891,65 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--list-cameras", action="store_true", help="list detected cameras and exit")
     parser.add_argument("--sensitivity", type=float, help="cursor sensitivity 0.1 - 10.0")
     parser.add_argument("--diagnose", action="store_true", help="camera diagnostics and exit")
+    parser.add_argument("--selftest", action="store_true",
+                        help="load MediaPipe and process a frame, then exit (used by CI)")
+    parser.add_argument("--reset-config", action="store_true",
+                        help="delete config.json and start from the defaults")
     args = parser.parse_args(argv)
 
+    if args.selftest:
+        return selftest()
+
+    if args.reset_config:
+        try:
+            os.remove(CONFIG_PATH)
+            print(f"Removed {CONFIG_PATH}")
+        except FileNotFoundError:
+            print(f"No config.json to remove ({CONFIG_PATH})")
+        except Exception as exc:
+            print(f"Could not remove {CONFIG_PATH}: {exc}")
+
     cfg = load_config()
+    # Command-line choices are one-off: remember what they replaced, so saving on
+    # exit cannot turn `--camera 2` into a permanent setting.
+    persist_skip: dict = {}
     if args.mode:
+        persist_skip["start_mode"] = cfg["start_mode"]
         cfg["start_mode"] = args.mode
     if args.camera is not None:
         if not 0 <= args.camera <= 16:
             parser.error("--camera must be between 0 and 16")
+        persist_skip["camera_index"] = cfg["camera_index"]
+        persist_skip["camera_strict"] = cfg["camera_strict"]
         cfg["camera_index"] = args.camera
         cfg["camera_strict"] = True  # --camera means THIS camera, not a hint (item 12)
     if args.sensitivity is not None:
         if not 0.1 <= args.sensitivity <= 10.0:
             parser.error("--sensitivity must be between 0.1 and 10.0")
+        persist_skip["sensitivity"] = cfg["sensitivity"]
         cfg["sensitivity"] = args.sensitivity
 
     if args.list_cameras:
         return list_cameras(cfg)
     if args.diagnose:
         return diagnose_cameras(cfg)
-    return run(cfg)
+    if not _single_instance_ok():
+        if _focus_existing_window():
+            print("Eidak is already running - brought its window to the front.")
+        else:
+            print("Eidak is already running. Close that window first, or use its own")
+            print("window; a second copy cannot share the camera.")
+        return 0
+    try:
+        return run(cfg, persist_skip=persist_skip)
+    except KeyboardInterrupt:
+        return 0
+    except Exception as exc:  # last line of defence: never die silently
+        log = _setup_logging()
+        log.exception("unhandled error")
+        _report_fatal(f"Eidak stopped unexpectedly:\n{type(exc).__name__}: {exc}\n"
+                      f"Details: {getattr(log, 'log_path', '') or LOG_PATH}", log)
+        return 1
 
 
 if __name__ == "__main__":

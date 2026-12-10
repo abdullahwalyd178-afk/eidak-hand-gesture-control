@@ -107,10 +107,16 @@ def classify_hand(lm: Landmarks, pinch_ratio: float = 0.35) -> HandState:
 
     fingers_up = {}
     for name, (mcp, pip, tip) in FINGERS.items():
-        # Finger counts as up when its tip is clearly above its PIP joint
-        # and reasonably far from the wrist.
-        fingers_up[name] = (lm[tip][1] < lm[pip][1] - 0.02) and (
-            dist(lm[tip], lm[WRIST]) > dist(lm[pip], lm[WRIST])
+        # A finger is extended when its tip is clearly FARTHER FROM THE WRIST
+        # than its PIP joint, and farther still than its MCP knuckle. That is
+        # the curl test, and unlike "the tip is higher on screen" it keeps
+        # working when the hand is tilted or the camera looks down at it
+        # (review: finger detection depended on y only, so a rotated open hand
+        # read as a fist and a rotated fist read as an open hand).
+        d_tip = dist(lm[tip], lm[WRIST])
+        fingers_up[name] = (
+            d_tip > dist(lm[pip], lm[WRIST]) * 1.02
+            and d_tip > dist(lm[mcp], lm[WRIST]) * 1.10
         )
 
     # Raised AND extended along its own axis: a Y-only test misreads a
@@ -447,10 +453,10 @@ class GestureEngine:
         if self._update_hold("palm", palm, hold_need, now) and self._cooled_down("palm", now):
             events.append(GestureEvent("PALM"))
             self._mark("palm", now)
-
-        pause_palm = up >= 4 and state.thumb_extended and not pinch_now
-        if self._update_hold("pausepalm", pause_palm, float(self.cfg.get("pause_hold_sec", 1.5)), now):
-            events.append(GestureEvent("PAUSE_TOGGLE"))
+        # One open hand, one action. An earlier build ALSO fired PAUSE_TOGGLE
+        # when the same palm was held longer, so a single 1.5 s open hand both
+        # pressed play/pause and paused the app (review item). Pausing the app
+        # stays on the keyboard (P), which is documented and unambiguous.
 
         fist = up == 0 and not state.thumb_extended and not pinch_now
         if self._update_hold("fist", fist, float(self.cfg["fist_hold_sec"]), now) and self._cooled_down("fist", now):
@@ -486,6 +492,7 @@ class PyAutoSink:
             raise RuntimeError("pyautogui is unavailable on this machine")
         self.screen_w, self.screen_h = pyautogui.size()
         self._dragging = False
+        self._scroll_acc = 0.0
 
     def move_to(self, x: float, y: float) -> None:
         pyautogui.moveTo(int(x), int(y), _pause=False)
@@ -528,8 +535,15 @@ class PyAutoSink:
                 pass
 
     def scroll(self, amount: float) -> None:
-        if amount:
-            pyautogui.scroll(int(amount), _pause=False)
+        # Wheel steps are whole numbers, but a slow scroll moves a fraction of a
+        # step per frame. Truncating each frame to int() threw that fraction
+        # away, so slow scrolling did nothing at all (review item): accumulate
+        # the remainder and send a step only once a whole one is due.
+        self._scroll_acc += float(amount)
+        steps = int(self._scroll_acc)
+        if steps:
+            self._scroll_acc -= steps
+            pyautogui.scroll(steps, _pause=False)
 
     def press(self, key: str) -> None:
         pyautogui.press(key, _pause=False)
@@ -636,10 +650,12 @@ class Dispatcher:
         # Sensitivity expands movement around the screen center.
         sx = 0.5 + (nx - 0.5) * sens
         sy = 0.5 + (ny - 0.5) * sens
-        # Stay a few pixels inside the screen: PyAutoGUI's fail-safe fires on the
-        # exact corner pixels, which would otherwise quit the app whenever the
-        # hand reaches a corner (e.g. a window's close button).
-        edge = int(self.cfg.get("edge_margin_px", 4))
+        # Stay outside the app's own corner zone: PyAutoGUI's fail-safe fires on
+        # the corner pixels, and run()'s corner guard fires inside a small zone
+        # around them, so the app must never be able to drive the pointer there
+        # itself (otherwise reaching for a window's close button paused it).
+        zone = int(self.cfg.get("failsafe_zone_px", 3))
+        edge = max(int(self.cfg.get("edge_margin_px", 12)), zone + 1)
         x = edge + min(max(sx, 0.0), 1.0) * (self.sink.screen_w - 1 - 2 * edge)
         y = edge + min(max(sy, 0.0), 1.0) * (self.sink.screen_h - 1 - 2 * edge)
         if self._smooth is None:
@@ -661,9 +677,6 @@ class Dispatcher:
             # Safety events are honoured in EVERY mode and while paused.
             if ev.name == "DRAG_END":
                 self._end_drag()
-            elif ev.name == "PAUSE_TOGGLE":
-                if self.mode == "media":  # in mouse mode a plain palm hold already toggles
-                    self.paused = not self._paused
             elif self.mode == "mouse":
                 self._handle_mouse(ev, state)
             else:
@@ -725,6 +738,13 @@ class Dispatcher:
     def _handle_media(self, ev: GestureEvent, state: HandState) -> None:
         if self._paused:
             return
+        if ev.name == "MOVE":
+            # Moving the pointer works in every mode. It must run BEFORE the
+            # media-window gate below, or a video player that is not focused yet
+            # froze the cursor and left no way to click it back into focus.
+            x, y = self._map_to_screen(self._cursor_point(state))
+            self.sink.move_to(x, y)
+            return
         if not self._media_target_ok():
             return  # _media_target_ok sets the reason-specific HUD notice
         # Closing is destructive (Ctrl+W hits whatever window has focus), so a
@@ -753,9 +773,5 @@ class Dispatcher:
         action = mapping.get(ev.name)
         if action:
             action()
-        elif ev.name == "MOVE":
-            # Moving the mouse still works in media mode.
-            x, y = self._map_to_screen(self._cursor_point(state))
-            self.sink.move_to(x, y)
 
 

@@ -15,11 +15,15 @@ Everything runs **locally and offline**. No video or image ever leaves your PC.
 
 ## ⬇️ النسخة الجاهزة (مفيش Python) | Ready-to-run build (no Python)
 
-**[نزّل `Eidak.exe` من صفحة الإصدارات](https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control/releases/latest)** —
-دوس عليه ضغطتين وخلاص. لو ويندوز طلع تحذير SmartScreen: **More info ← Run anyway**.
+**[نزّل `Eidak-windows-x64.zip` من صفحة الإصدارات](https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control/releases/latest)** —
+فك الضغط في أي مكان، وبعدين دوس ضغطتين على `Eidak.exe` اللي جوه الفولدر. سيب الفولدر كله زي ما هو: الملفات اللي جانبه لازم تفضل معاه.
+جانب الزيب ملف `.sha256` لو عايز تتأكد إن التحميل سليم. لو ويندوز طلع تحذير SmartScreen: **More info ← Run anyway**.
 
-Download `Eidak.exe` from the **[latest release](https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control/releases/latest)**
-and double-click it. Windows 10/11 x64 + a webcam. SmartScreen warning? **More info → Run anyway**.
+Download **`Eidak-windows-x64.zip`** from the **[latest release](https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control/releases/latest)**,
+extract it anywhere and double-click **`Eidak.exe`** inside the `Eidak` folder. Keep
+that folder together — the app needs the files next to the exe. A `.sha256` file
+sits next to the zip if you want to check the download. Windows 10/11 x64 + a
+webcam. SmartScreen warning? **More info → Run anyway**.
 
 📄 كل الإيماءات في صورة واحدة / every gesture on one page:
 [`docs/Eidak-Gestures-AR-EN.html`](docs/Eidak-Gestures-AR-EN.html)
@@ -86,7 +90,9 @@ Built specifically to survive flaky cameras:
 - **`Diagnose-Camera.bat`** — standalone report of every camera and driver, for troubleshooting.
 - Settings (camera index, sensitivity, speeds…) live in `config.json` after the first run.
 
-Emergency stop: slam the **real** mouse into any screen corner (PyAutoGUI fail-safe). The hand-driven cursor stays a few pixels away from the corners, so it never triggers this by itself.
+Emergency stop: slam the **real** mouse into any screen corner (PyAutoGUI fail-safe). The hand-driven cursor stays at least 12 px from the edges, so the app never triggers it by itself — and reaching a corner now **pauses** Eidak instead of closing it (open palm or **P** resumes).
+
+Trouble at startup? Eidak shows the reason in a message box and writes it to `eidak.log` next to the exe (or `%LOCALAPPDATA%\Eidak` when its folder is read-only), so "it does not open" always comes with a reason.
 
 ## Requirements | المتطلبات
 
