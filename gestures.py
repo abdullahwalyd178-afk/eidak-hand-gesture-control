@@ -154,7 +154,14 @@ def classify_hand(lm: Landmarks, pinch_ratio: float = 0.35) -> HandState:
     def extended_out(tip):
         return dist(lm[tip], lm[WRIST]) > hand_size * 1.2
     pinch_index = dist(lm[THUMB_TIP], lm[INDEX_TIP]) < hand_size * pinch_ratio and extended_out(INDEX_TIP)
-    pinch_middle = dist(lm[THUMB_TIP], lm[MIDDLE_TIP]) < hand_size * pinch_ratio and extended_out(MIDDLE_TIP)
+    # A middle pinch must be aimed at the MIDDLE finger: in the two-finger scroll
+    # pose the thumb can sit within `pinch_ratio` of both tips, which used to read
+    # as a right-click pinch and silently killed scrolling.
+    pinch_middle = (
+        dist(lm[THUMB_TIP], lm[MIDDLE_TIP]) < hand_size * pinch_ratio
+        and extended_out(MIDDLE_TIP)
+        and dist(lm[THUMB_TIP], lm[MIDDLE_TIP]) < dist(lm[THUMB_TIP], lm[INDEX_TIP])
+    )
     pinch_index_ratio = dist(lm[THUMB_TIP], lm[INDEX_TIP]) / hand_size
     pinch_middle_ratio = dist(lm[THUMB_TIP], lm[MIDDLE_TIP]) / hand_size
     index_reach = dist(lm[INDEX_TIP], lm[WRIST]) / hand_size
@@ -976,6 +983,13 @@ class Dispatcher:
             # froze the cursor and left no way to click it back into focus.
             x, y = self._map_to_screen(self._cursor_point(state))
             self.sink.move_to(x, y)
+            return
+        if ev.name == "SCROLL":
+            # The wheel is mode-independent: two fingers scroll in video mode too.
+            amount = -ev.value * float(self.cfg["scroll_gain"])
+            _log_event("scroll", pose=self.pose_label, mode="media",
+                       delta=round(ev.value, 4), wheel=round(amount, 2))
+            self.sink.scroll(amount)
             return
         if not self._media_target_ok():
             return  # _media_target_ok sets the reason-specific HUD notice

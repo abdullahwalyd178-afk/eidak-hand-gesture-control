@@ -1249,6 +1249,27 @@ def test_scroll_survives_move_gating_and_follows_the_hand():
     print("ok two fingers scroll, hand down = scroll down")
 
 
+def test_two_finger_scroll_works_both_ways():
+    """The wheel must move both ways, in mouse AND video mode, and the two-finger
+    pose must never be read as a middle pinch (that silently killed scrolling)."""
+    pose = make_landmarks(up=("index", "middle"))
+    assert not classify_hand(pose).pinch_middle, "the scroll pose is not a pinch"
+    for mode in ("mouse", "media"):
+        for dy, up_wards in ((-0.02, True), (0.02, False)):
+            sink = NullSink()
+            disp = Dispatcher(sink, cfg(start_mode=mode))
+            eng = GestureEngine(cfg())
+            for frame in range(6):
+                lm = [(x, y + dy * frame, z) for (x, y, z) in pose]
+                disp.handle(eng.update(classify_hand(lm), 100.0 + frame * 0.033),
+                            classify_hand(lm))
+            scrolls = [c[1][0] for c in sink.calls if c[0] == "scroll"]
+            assert scrolls, (mode, dy, sink.calls)
+            # hand up = wheel up (positive), hand down = wheel down (negative)
+            assert all((v > 0) == up_wards for v in scrolls), (mode, dy, scrolls)
+    print("ok two fingers scroll both ways in both modes")
+
+
 def main():
     from unittest.mock import patch
 
