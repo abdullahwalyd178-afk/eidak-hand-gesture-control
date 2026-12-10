@@ -8,13 +8,16 @@ and load_config is pointed at a temporary file.
 Run:  python test_config.py
 """
 import json
+import logging
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hand_gesture_control as hgc
+from settings_window import changed_settings
 
 
 def check(name, cond):
@@ -280,6 +283,105 @@ def test_edge_margin_cannot_be_smaller_than_the_corner_zone():
           == hgc.DEFAULT_CONFIG["failsafe_zone_px"])
 
 
+def test_settings_diff_respects_locks_and_editable_scope():
+    active = {**hgc.DEFAULT_CONFIG, **hgc.POINTER_PRESETS["fast"], "pointer_preset": "fast",
+              "camera_index": 2, "camera_strict": True}
+    proposed = {**active, "mapping_mode": "relative", "smoothing": 0.4,
+                "camera_index": 1, "show_landmarks": False}
+    edits = changed_settings(active, proposed, {"smoothing", "camera_index", "camera_strict"})
+    check("diff keeps only deliberate unlocked settings edits", edits == {"mapping_mode": "relative"})
+
+
+def test_settings_roundtrip_and_combined_cli_overrides():
+    with tempfile.TemporaryDirectory() as tmpdir, patch.object(
+            hgc, "CONFIG_PATH", os.path.join(tmpdir, "config.json")):
+        with open(hgc.CONFIG_PATH, "w", encoding="utf-8") as fh:
+            json.dump({"pointer_preset": "fast", "smoothing": 0.55, "camera_index": 1,
+                       "future_key": "preserved"}, fh)
+        before = hgc.load_config()
+        calls = []
+
+        def fake_run(cfg, persist_skip):
+            camera = object()
+            edits = {"mapping_mode": "relative", "swipe_preset": "fast",
+                     **hgc.SWIPE_PRESETS["fast"], "mapping_inset": 0.15}
+            returned = hgc.apply_live_settings(cfg, edits, persist_skip, camera, logging.getLogger())
+            calls.append(dict(cfg))
+            check("pointer and swipe settings take effect without reopening camera",
+                  returned is camera and all(cfg[k] == v for k, v in edits.items()))
+            return 0
+
+        with patch.object(hgc, "run", fake_run), patch.object(hgc, "_single_instance_ok", return_value=True):
+            hgc.main(["--camera", "2", "--preset", "normal", "--smoothing", "0.6",
+                      "--deadzone", "0.03", "--sensitivity", "3.0"])
+        check("combined CLI flags still override for this run",
+              calls[0]["camera_index"] == 2 and calls[0]["smoothing"] == 0.6
+              and calls[0]["pointer_deadzone"] == 0.03)
+        actual = hgc.load_config()
+        check("settings round-trip preserves overrides equal to built-in defaults",
+              actual["smoothing"] == 0.55 and actual["camera_index"] == 1)
+        check("CLI preset and tuning do not leak into saved settings",
+              all(actual[key] == before[key] for key in hgc.POINTER_PRESETS["fast"]))
+        check("new choices survive reload alongside unknown keys",
+              actual["mapping_inset"] == 0.15 and actual["mapping_mode"] == "relative"
+              and actual["swipe_preset"] == "fast" and actual["future_key"] == "preserved")
+        check("swipe preset thresholds survive reload",
+              all(actual[key] == val for key, val in hgc.SWIPE_PRESETS["fast"].items()))
+
+
+def test_settings_camera_switch_and_rollback():
+    class Camera:
+        def __init__(self, cfg, available=True):
+            self.cfg = cfg
+            self.available = available
+            self.opened = False
+
+        def open(self):
+            self.opened = self.available
+            return self.opened
+
+        def release(self):
+            self.opened = False
+
+        def attempt_summary(self):
+            return []
+
+    cfg = dict(hgc.DEFAULT_CONFIG)
+    old = Camera(cfg)
+    old.open()
+    log = logging.getLogger()
+    edits = {"camera_index": 2, "camera_strict": True}
+    with patch.object(hgc, "CameraManager", lambda cfg: Camera(cfg, available=False)), patch.object(
+            hgc, "save_config") as save:
+        try:
+            hgc.apply_live_settings(cfg, edits, {}, old, log)
+        except ValueError:
+            check("failed camera switch restores the old camera without saving",
+                  old.opened and cfg == hgc.DEFAULT_CONFIG and not save.called)
+        else:
+            raise AssertionError("unavailable camera was accepted")
+    with patch.object(hgc, "CameraManager", Camera), patch.object(hgc, "save_config",
+                                                                   side_effect=OSError("read-only")):
+        try:
+            hgc.apply_live_settings(cfg, edits, {}, old, log)
+        except OSError:
+            check("failed disk write rolls back camera and values", old.opened and cfg == hgc.DEFAULT_CONFIG)
+        else:
+            raise AssertionError("settings reported success after a disk write error")
+    with patch.object(hgc, "CameraManager", Camera), patch.object(hgc, "save_config") as save:
+        current = hgc.apply_live_settings(cfg, edits, {}, old, log)
+        check("successful switch uses a strict camera and saves immediately",
+              current.opened and not old.opened and current.cfg is cfg
+              and cfg["camera_index"] == 2 and cfg["camera_strict"] and save.called)
+    with patch.object(hgc, "save_config") as save:
+        try:
+            hgc.apply_live_settings(cfg, {"mapping_inset": float("nan")}, {}, current, log)
+        except ValueError:
+            check("invalid settings never reach the writer", not save.called)
+        else:
+            raise AssertionError("non-finite setting was accepted")
+
+
 def main():
     test_wrong_type_falls_back()
     test_out_of_range_falls_back()
@@ -292,6 +394,9 @@ def main():
     test_reset_config_removes_the_file()
     test_main_exits_quietly_when_eidak_is_already_running()
     test_edge_margin_cannot_be_smaller_than_the_corner_zone()
+    test_settings_diff_respects_locks_and_editable_scope()
+    test_settings_roundtrip_and_combined_cli_overrides()
+    test_settings_camera_switch_and_rollback()
     print("ALL TESTS PASSED")
 
 

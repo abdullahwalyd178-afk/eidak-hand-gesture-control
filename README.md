@@ -77,7 +77,23 @@ Press **M** to switch. | اضغط حرف **M** للتبديل.
 
 ## Keyboard | لوحة المفاتيح
 
-**Q** quit · **M** switch mouse/video mode · **P** pause · **+ / −** cursor sensitivity
+**S** settings · **Q** quit · **M** switch mouse/video mode · **P** pause · **+ / −** relative sensitivity
+
+## In-app settings | الإعدادات جوه البرنامج
+
+Press **S** in the preview. You can change pointer mapping, frame inset, pointer and
+swipe presets or their individual values, and the camera. The camera list starts with
+Automatic and the active camera; click **Find cameras** to list other usable cameras
+with their resolutions. **Save and apply** writes `config.json` and applies the settings
+without restarting. If the new camera cannot open, Eidak tries to restore the previous
+camera and does not save the changes. **Reset to defaults** resets this page's controls
+when saved. Gestures do not run while the page is open. Settings set by a command-line
+flag are locked for that run and the flag's value is not saved.
+
+دوس **S** وإنت في شباك الكاميرا. هتقدر تختار وضع المؤشر وتظبط الحساسية والسحب
+وتختار الكاميرا من غير ما تفتح `config.json`. دوس **Find cameras** عشان تشوف
+الكاميرات المتاحة ودقتها، وبعدها **Save and apply** عشان تغييراتك تشتغل فورًا.
+**Reset to defaults** بيرجع الإعدادات الأصلية بعد الحفظ.
 
 ## Pointer feel | إحساس المؤشر
 
@@ -179,7 +195,7 @@ Built specifically to survive flaky cameras:
 - **Auto-reconnect** with backoff if the camera freezes or is unplugged mid-run; the app recovers alone when it comes back.
 - **Low-light warning** on screen when the room is too dark for reliable tracking.
 - **`Diagnose-Camera.bat`** — standalone report of every camera and driver, for troubleshooting.
-- Settings (camera index, sensitivity, speeds…) live in `config.json` after the first run.
+- Settings are saved in `config.json`. Press **S** in the preview to edit them.
 
 ### Choosing a camera by hand | اختيار الكاميرا بإيدك
 

@@ -6,6 +6,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **S** opens an in-app settings window for pointer mapping, sensitivity, smoothing,
+  deadzone, pointer and swipe presets, and camera choice with detected resolution.
+  Gestures pause while the window is open. Save applies changes immediately, and
+  one-run CLI overrides remain separate from saved preferences.
+
 ## [0.3.0] - 2026-12-10
 
 The pointer mapping changed default: it is now absolute (the index tip position

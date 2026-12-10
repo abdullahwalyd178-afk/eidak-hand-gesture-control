@@ -440,7 +440,8 @@ class CameraManager:
         return lines
 
     # -- open / close ---------------------------------------------------------
-    def open(self, progress: Optional[Callable[[str], None]] = None) -> bool:
+    def open(self, progress: Optional[Callable[[str], None]] = None,
+             cancelled: Optional[Callable[[], bool]] = None) -> bool:
         """Full probe. Prints progress as it goes (item 10)."""
         self.release()
         say = progress or (lambda msg: None)
@@ -458,6 +459,8 @@ class CameraManager:
         seen_indexes = set()
         rejected: dict = {}   # index -> why the rest of its rungs are pointless
         for n, attempt in enumerate(attempts, start=1):
+            if cancelled is not None and cancelled():
+                break
             if time.time() - started > budget:
                 left = total - n + 1
                 say(f"Stopped probing after {budget:.0f}s - {left} combinations not tried")
@@ -656,6 +659,15 @@ class CameraManager:
             self._reconnect_delay = min(self._reconnect_delay * 2, float(self.cfg["camera_reconnect_max_sec"]))
         return False, None, "Reconnecting camera... check the cable or close other camera apps"
 
+    def current_resolution(self) -> Tuple[int, int]:
+        if self.cap is None:
+            return (0, 0)
+        try:
+            return (int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                    int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return (0, 0)
+
     def _release_handle(self) -> None:
         old = self.cap
         self.cap = None
@@ -672,6 +684,38 @@ class CameraManager:
 # --------------------------------------------------------------------------
 # Camera listing / diagnostics (for the "the camera does not work" moments)
 # --------------------------------------------------------------------------
+def detect_settings_cameras(cfg: dict, active_index: Optional[int] = None,
+                            cancelled: Optional[Callable[[], bool]] = None
+                            ) -> List[Tuple[int, int, int]]:
+    """Find other usable cameras with the same validation as the live preview.
+
+    Leave the active capture alone: drivers often reject opening it twice.
+    Each probe releases its own handle, even if detection throws.
+    """
+    if cv2 is None:
+        return []
+    inventory = []
+    deadline = time.monotonic() + float(cfg.get("camera_probe_budget_sec", 20.0))
+    indices = CameraManager(cfg)._indices()
+    last_index = (cfg.get("last_camera") or {}).get("index")
+    if last_index is not None and last_index not in indices:
+        indices.append(last_index)
+    for index in indices:
+        if index == active_index:
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or (cancelled is not None and cancelled()):
+            break
+        probe = CameraManager({**cfg, "camera_index": index, "camera_strict": True,
+                               "last_camera": None, "camera_probe_budget_sec": remaining})
+        try:
+            if probe.open(cancelled=cancelled):
+                inventory.append((index, *probe.current_resolution()))
+        finally:
+            probe.release()
+    return inventory
+
+
 def list_cameras(cfg: dict) -> int:
     """--list-cameras: show every camera this PC offers, with its resolution.
 

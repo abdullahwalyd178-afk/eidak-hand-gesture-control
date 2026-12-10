@@ -23,6 +23,7 @@ import logging
 import logging.handlers
 import os
 import sys
+import tempfile
 import time
 from typing import List, Optional
 
@@ -59,6 +60,7 @@ except Exception:  # pragma: no cover - optional dependency
 from camera import (
     CameraManager,
     diagnose_cameras,
+    detect_settings_cameras,
     list_cameras,
     NO_DEVICE,
     OPENED_NO_FRAMES,
@@ -92,6 +94,8 @@ from gestures import (
     apply_swipe_preset,
     set_event_logger,
 )
+
+from settings_window import show_settings
 
 
 DEFAULT_CONFIG = {
@@ -450,16 +454,32 @@ def load_config() -> dict:
     return validate_config(cfg)
 
 
-def save_config(cfg: dict) -> None:
-    """Write only keys that differ from the defaults (item 16): the file stays
-    small, and new defaults in future versions reach existing installs."""
-    diff = {k: v for k, v in cfg.items() if k not in DEFAULT_CONFIG or DEFAULT_CONFIG[k] != v}
+def save_config(cfg: dict, *, strict: bool = False) -> None:
+    """Atomically write values that differ from the preset-adjusted defaults."""
+    base = apply_pointer_preset(DEFAULT_CONFIG, cfg.get("pointer_preset"))
+    base = apply_swipe_preset(base, cfg.get("swipe_preset"))
+    diff = {k: v for k, v in cfg.items() if k not in base or base[k] != v}
+    tmp = None
     try:
-        if diff or os.path.exists(CONFIG_PATH):
-            with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+        if strict or diff or os.path.exists(CONFIG_PATH):
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                             dir=os.path.dirname(os.path.abspath(CONFIG_PATH)),
+                                             prefix=".eidak-config-") as fh:
+                tmp = fh.name
                 json.dump(diff, fh, indent=2, ensure_ascii=False)
-    except Exception as exc:
+                fh.write("\n")
+            os.replace(tmp, CONFIG_PATH)
+            tmp = None
+    except (OSError, ValueError, TypeError) as exc:
+        if strict:
+            raise OSError(f"Could not write config.json: {exc}") from exc
         print(f"[config] could not save config.json ({exc})")
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------------------
@@ -506,7 +526,7 @@ def draw_hud(frame, mode: str, paused: bool, gesture: str, fps: float, status: s
     if line:
         cv2.putText(frame, line, (14, 66), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (80, 200, 255), 1)
 
-    hint = "Q quit | M switch mouse/video | +/- sensitivity | P pause"
+    hint = "S settings | M mode | P pause | +/- speed | Q quit"
     cv2.putText(frame, hint, (14, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (160, 160, 160), 1)
 
 
@@ -629,6 +649,39 @@ def _config_to_save(cfg: dict, persist_skip: Optional[dict] = None) -> dict:
     for key, original in (persist_skip or {}).items():
         saved[key] = original
     return saved
+
+
+def apply_live_settings(cfg, edits, persist_skip, camera, log):
+    """Save and apply one validated transaction; keep working settings on failure."""
+    if any(key in (persist_skip or {}) or not _valid_config_value(key, val)
+           for key, val in edits.items()):
+        raise ValueError("One or more settings are invalid or locked by the command line.")
+    updated = {**cfg, **edits}
+    replacement = None
+    try:
+        if {"camera_index", "camera_strict"} & edits.keys():
+            # Explicit choices are strict; Automatic runs the normal scan.
+            # Clear the old hint so Automatic really does look for a camera.
+            updated["last_camera"] = None
+            replacement = CameraManager(updated)
+            camera.release()
+            if not replacement.open():
+                for line in replacement.attempt_summary():
+                    log.info("settings camera probe: %s", line)
+                raise ValueError("That camera could not be opened. Your settings were not changed.")
+        save_config(_config_to_save(updated, persist_skip), strict=True)
+    except (OSError, ValueError):
+        if replacement is not None:
+            replacement.release()
+            # Preserve the selected camera and its settings. If the camera is
+            # unavailable now, CameraManager.read() will keep trying it.
+            if not camera.open():
+                log.warning("Could not reopen previous camera after settings change")
+        raise
+    cfg.update(updated)
+    if replacement is not None:
+        replacement.cfg = cfg
+    return replacement if replacement is not None else camera
 
 
 def camera_failure_lines(camera) -> List[str]:
@@ -796,6 +849,55 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
     else:
         quit_flag = {"quit": False}
 
+    def _open_settings() -> None:
+        nonlocal pipeline, camera, idle_since, idle_frame, prev_t
+
+        def save(edits):
+            nonlocal camera
+            camera = apply_live_settings(cfg, edits, persist_skip, camera, log)
+            log.info("settings saved: %s", ", ".join(sorted(edits)))
+
+        # Return to the previous pause/mode state afterward, but discard any
+        # held button, armed close, or buffered gesture before opening the UI.
+        try:
+            dispatcher.release_all(force=True)
+            active_camera = ((camera.active_index, *camera.current_resolution())
+                             if camera.active_index is not None else None)
+            scan_cfg = dict(cfg)
+            active_index = camera.active_index
+            saved = show_settings(dict(cfg), DEFAULT_CONFIG, set(persist_skip or {}),
+                                  _CONFIG_RANGES, active_camera,
+                                  lambda cancelled: detect_settings_cameras(scan_cfg, active_index, cancelled),
+                                  save, lambda: quit_flag["quit"])
+            if saved:
+                dispatcher.notice = "Settings saved"
+        except Exception as exc:
+            log.exception("settings window could not open")
+            dispatcher.notice = "Settings unavailable - see eidak.log"
+            print(f"Settings could not open: {exc}")
+        finally:
+            pipeline = GesturePipeline(cfg)
+            idle_since = None
+            idle_frame = 0
+            prev_t = time.time()
+
+    def _preview_key(key: int) -> bool:
+        if key in (ord("q"), ord("Q")) or _window_closed(window):
+            return False
+        if key in (ord("s"), ord("S")):
+            _open_settings()
+        elif key in (ord("m"), ord("M")):
+            print("Mode:", dispatcher.toggle_mode())
+        elif key in (ord("p"), ord("P")):
+            dispatcher.paused = not dispatcher.paused
+        elif key in (ord("+"), ord("=")):
+            cfg["sensitivity"] = round(min(3.0, float(cfg["sensitivity"]) + 0.1), 2)
+            print("Sensitivity:", cfg["sensitivity"])
+        elif key == ord("-"):
+            cfg["sensitivity"] = round(max(0.4, float(cfg["sensitivity"]) - 0.1), 2)
+            print("Sensitivity:", cfg["sensitivity"])
+        return True
+
     def _emergency_stop(reason: str) -> None:
         try:
             dispatcher.release_all(force=True)
@@ -826,7 +928,7 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
     frame_errors = 0          # consecutive per-frame failures (item 16)
     idle_since = None         # last time a hand was seen; idle = slow down (item 15)
     idle_frame = 0
-    print("Running. Q quits, M switches mouse/video mode, P pauses.")
+    print("Running. S opens settings, Q quits, M switches mouse/video mode, P pauses.")
     log.info("run started (camera %s via %s)", camera.active_index, camera.backend_name)
     try:
         while True:
@@ -846,11 +948,9 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
             if not ok:
                 canvas = np.zeros((480, 800, 3), dtype=np.uint8)
                 draw_hud(canvas, dispatcher.mode, dispatcher.paused, "", fps,
-                         status or "Camera problem", False, False)
+                         dispatcher.notice or status or "Camera problem", False, False)
                 cv2.imshow(window, canvas)
-                if cv2.waitKey(30) & 0xFF == ord("q"):
-                    break
-                if _window_closed(window):
+                if not _preview_key(cv2.waitKey(30) & 0xFF):
                     break
                 continue
 
@@ -862,9 +962,10 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
             if idle:
                 idle_frame += 1
                 if idle_frame % 3 != 0:
+                    draw_hud(frame, dispatcher.mode, dispatcher.paused, "", fps,
+                             dispatcher.notice or status, camera.low_light, False)
                     cv2.imshow(window, frame)
-                    key = cv2.waitKey(10) & 0xFF
-                    if key == ord("q") or _window_closed(window):
+                    if not _preview_key(cv2.waitKey(10) & 0xFF):
                         break
                     continue
 
@@ -936,22 +1037,7 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
                      mapping=str(cfg.get("mapping_mode", "absolute")))
             cv2.imshow(window, frame)
 
-            key = cv2.waitKey(1 if not idle else 10) & 0xFF
-            if key == ord("q"):
-                break
-            elif key == ord("m"):
-                print("Mode:", dispatcher.toggle_mode())
-            elif key == ord("p"):
-                dispatcher.paused = not dispatcher.paused
-            elif key in (ord("+"), ord("=")):
-                cfg["sensitivity"] = round(min(3.0, float(cfg["sensitivity"]) + 0.1), 2)
-                print("Sensitivity:", cfg["sensitivity"])
-            elif key == ord("-"):
-                cfg["sensitivity"] = round(max(0.4, float(cfg["sensitivity"]) - 0.1), 2)
-                print("Sensitivity:", cfg["sensitivity"])
-
-            # Clicking the window's X must also quit (item 4)
-            if _window_closed(window):
+            if not _preview_key(cv2.waitKey(1 if not idle else 10) & 0xFF):
                 break
     except KeyboardInterrupt:
         pass
@@ -1040,6 +1126,14 @@ def selftest() -> int:
             )
         finally:
             hands.close()
+        if getattr(sys, "frozen", False) and sys.platform == "win32":
+            # Verify the frozen app has both Tk's extension and Tcl/Tk data
+            # without opening a window on the CI runner.
+            import tkinter as tk
+
+            tk.Tcl().eval("info patchlevel")
+            if not os.path.isfile(os.path.join(os.environ.get("TK_LIBRARY", ""), "tk.tcl")):
+                raise RuntimeError("packaged Tk library is missing")
     except Exception as exc:
         print(f"SELFTEST FAILED: {type(exc).__name__}: {exc}")
         return 1
@@ -1107,23 +1201,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         # A preset is a one-off too: keep every value it sets out of config.json,
         # or one fast run would quietly become the new default.
         for _key in POINTER_PRESETS[args.preset]:
-            persist_skip[_key] = cfg[_key]
+            persist_skip.setdefault(_key, cfg[_key])
         persist_skip["pointer_preset"] = cfg["pointer_preset"]
         cfg = apply_pointer_preset(cfg, args.preset)
         cfg["pointer_preset"] = args.preset
     if args.smoothing is not None:
         if not 0.0 <= args.smoothing <= 0.95:
             parser.error("--smoothing must be between 0.0 and 0.95")
-        persist_skip["smoothing"] = cfg["smoothing"]
+        persist_skip.setdefault("smoothing", cfg["smoothing"])
         cfg["smoothing"] = args.smoothing
     if args.deadzone is not None:
         if not 0.0 <= args.deadzone <= 0.2:
             parser.error("--deadzone must be between 0.0 and 0.2")
-        persist_skip["pointer_deadzone"] = cfg["pointer_deadzone"]
+        persist_skip.setdefault("pointer_deadzone", cfg["pointer_deadzone"])
         cfg["pointer_deadzone"] = args.deadzone
     if args.swipe_preset:
         for _key in SWIPE_PRESETS[args.swipe_preset]:
-            persist_skip[_key] = cfg[_key]
+            persist_skip.setdefault(_key, cfg[_key])
         persist_skip["swipe_preset"] = cfg["swipe_preset"]
         cfg = apply_swipe_preset(cfg, args.swipe_preset)
         cfg["swipe_preset"] = args.swipe_preset

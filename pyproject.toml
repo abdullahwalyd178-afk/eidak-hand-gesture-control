@@ -20,7 +20,7 @@ dependencies = [
 Repository = "https://github.com/abdullahwalyd178-afk/eidak-hand-gesture-control"
 
 [tool.setuptools]
-py-modules = ["hand_gesture_control", "gestures", "camera"]
+py-modules = ["hand_gesture_control", "gestures", "camera", "settings_window"]
 
 [tool.ruff]
 line-length = 100
