@@ -1015,7 +1015,16 @@ def test_single_instance_guard_refuses_a_second_launch():
     import hand_gesture_control as hgc
 
     if os.name == "nt":
-        print("  skip single-instance lock test on Windows (needs the real mutex)")
+        # Windows path: a second CreateMutexW with the same name reports
+        # ERROR_ALREADY_EXISTS, which is exactly what a second launch sees.
+        name = f"eidak-test-{os.getpid()}"
+        assert hgc._single_instance_ok(name) is True, "first launch must be allowed"
+        hgc._INSTANCE_HELD = False          # stand in for a different process
+        try:
+            assert hgc._single_instance_ok(name) is False, "second launch must be refused"
+        finally:
+            hgc._INSTANCE_HELD = True
+        print("ok single-instance mutex refuses a second launch")
         return
     assert hgc._single_instance_ok() is True, "first launch must be allowed"
     assert hgc._single_instance_ok() is True, "the same process stays allowed (re-entrant)"

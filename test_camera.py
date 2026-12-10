@@ -359,11 +359,12 @@ def test_report_goes_next_to_the_executable_when_frozen():
     had_frozen = hasattr(_sys, "frozen")
     original_executable = _sys.executable
     original_dir = cam._app_dir()
+    fake_exe = os.path.join(os.sep, "fake", "app", "Eidak.exe")
+    expected = os.path.dirname(os.path.abspath(fake_exe))
     try:
         _sys.frozen = True
-        _sys.executable = os.path.join("/fake", "app", "Eidak.exe")
-        check("frozen report dir follows the executable",
-              cam._app_dir() == os.path.join("/fake", "app"))
+        _sys.executable = fake_exe
+        check("frozen report dir follows the executable", cam._app_dir() == expected)
     finally:
         _sys.executable = original_executable
         if not had_frozen:
