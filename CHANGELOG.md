@@ -6,6 +6,83 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-10
+
+Follow-up to v0.2.1 from Abdullah's own run on his laptop, where the built-in
+camera would not open in Eidak while the Windows Camera app opened it fine.
+
+### Fixed
+- **Every camera index is tried several ways before it is given up on.** A plain
+  `VideoCapture` open is not always enough: the scan now asks each index for
+  **MJPG 1280x720**, then **YUY2 1280x720**, then the driver's defaults, on
+  DirectShow, MediaFoundation and (on Windows) the default backend, and stops at
+  the first combination that delivers a live frame. The winning combination is
+  saved in `last_camera` and tried first next time. A probe time budget
+  (`camera_probe_budget_sec`) keeps the ladder from making startup slow.
+- **A virtual camera is no longer mistaken for a working one.** OBS, a phone-link
+  app and driver placeholders open like a real camera and then serve a single still
+  image (the "This camera is not available" picture). The scan now samples several
+  frames from each camera that opens and rejects the ones where nothing ever moves,
+  so it moves on to the real camera instead of stopping on a dead picture. A dark
+  but live camera is left alone (`static_min_brightness`), and `skip_static_cameras`
+  turns the check off entirely.
+- **The scan says what each camera gave.** Every backend/format/resolution attempt
+  is logged with its outcome (`camera 0 via DirectShow (MJPG 1280x720): did not
+  open`), and the failure message lists one line per camera index. A real camera
+  that could not open used to be skipped in silence, which left no way to tell why.
+- **A launch no longer starts paused when the mouse is parked in a corner.** The
+  corner fail-safe now arms only after the pointer has been seen outside the corner
+  zone, so a pointer sitting there at startup is not treated as a gesture.
+
+### Added
+- **The pointer is absolute by default.** `mapping_mode: "absolute"` maps the
+  index tip's position in the frame straight onto the screen (top of the frame
+  is the top of the screen, bottom is the bottom) however fast the hand moves;
+  `mapping_inset` shrinks the working rectangle and is the control when it still
+  moves too much. Smoothing and the deadzone still apply, sensitivity and the
+  gains do not. `"relative"` keeps the old mapping and its presets. The active
+  mode is printed at startup, written to `eidak.log`, and shown in the HUD.
+- **Scroll is logged and verified.** Two fingers up is SCROLL and can never be
+  swallowed by the MOVE state (MOVE needs the index alone); hand-down scrolls
+  down, and every scroll step is logged with its direction and pending amount.
+- **Swipes are tunable, and every gesture decision is logged.** Swipe thresholds
+  (`swipe_min_travel`, `swipe_window_sec`, `swipe_axis_ratio`,
+  `swipe_span_ratio`) are config, with `slow` / `normal` / `fast` presets on
+  `--swipe-preset`; the defaults are gentler than before (18% of the frame
+  inside 0.40 s, was 22% inside 0.30 s). Every recognised gesture, and every
+  swipe that was rejected with its travel and reason, is written to `eidak.log`
+  at INFO.
+- **The cursor only moves on a deliberate point.** MOVE now needs the index
+  clearly extended (`pointer_min_index_reach`) and held for
+  `pointer_confirm_frames` frames; an ambiguous or unrecognised pose moves
+  nothing. A `gesture_lockout_sec` pause after any gesture keeps one pose from
+  bleeding into the next, and the HUD shows what pose the app thinks it sees.
+- **The default pointer is slower.** The shipped defaults are now the `precise`
+  preset (sensitivity 1.0, smoothing 0.55, deadzone 0.012, gain 0.85/1.25) after
+  he asked for less movement by default; `+` / `-` in the preview window and
+  `--preset normal|fast` move it the other way, and the active values are in the
+  startup line and `eidak.log`.
+- **Pointer response is tunable, with presets.** `sensitivity`, `smoothing` and a
+  new `pointer_deadzone` (hand jitter below it moves nothing) control the cursor,
+  and `pointer_gain_center` / `pointer_gain_edge` shape it so the middle of the
+  frame is fine while the edges travel fast. Three named presets ship -
+  `precise`, `normal`, `fast` - usable with `--preset`, and `--smoothing` /
+  `--deadzone` override one value. A preset saved as `pointer_preset` in
+  `config.json` sticks, and a hand-tuned value there still wins over it. The
+  active values are logged at startup and printed, so tuning starts from a
+  number instead of a guess.
+- **`--list-cameras`** prints every camera index with its resolution and whether it
+  is usable, a still image (virtual camera) or grayscale/IR, and the `--camera N`
+  command to start on the one you pick. It also names the indexes where no camera
+  answers at all.
+- **`--camera N`** documented as the one-off override: it applies to that run only
+  and is never saved into `config.json`.
+
+### Changed
+- Camera-failure hints name `Eidak.exe --list-cameras` / `Eidak.exe --diagnose`;
+  the `python hand_gesture_control.py` form now appears only in the developer docs,
+  where a packaged user would not look for it.
+
 ## [0.2.1] - 2026-12-10
 
 Fixes from the code review Abdullah forwarded on Dec 10 2026.

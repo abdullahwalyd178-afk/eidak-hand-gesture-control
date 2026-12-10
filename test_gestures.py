@@ -21,6 +21,7 @@ from hand_gesture_control import (
     classify_hand,
     DEFAULT_CONFIG,
 )
+from gestures import apply_swipe_preset
 
 WRIST = 0
 THUMB_CMC, THUMB_MCP, THUMB_IP, THUMB_TIP = 1, 2, 3, 4
@@ -65,6 +66,9 @@ def make_landmarks(up=(), thumb_extended=False, thumb_up=False,
 
 def cfg(**over):
     c = dict(DEFAULT_CONFIG)
+    # Most of these tests exercise the relative mapping's knobs (gain, presets),
+    # so they opt into it; the absolute default has its own test below.
+    c["mapping_mode"] = "relative"
     c.update(over)
     return c
 
@@ -181,7 +185,7 @@ def test_dispatcher_mouse():
     eng = GestureEngine(cfg())
     idle = make_landmarks(up=("index",))
     pinch = make_landmarks(pinch_index=True)
-    disp.handle(feed(eng, idle, 100.0, frames=2), classify_hand(idle))
+    disp.handle(feed(eng, idle, 100.0, frames=4), classify_hand(idle))
     disp.handle(feed(eng, pinch, 100.2, frames=1), classify_hand(pinch))
     disp.handle(feed(eng, idle, 100.3, frames=1), classify_hand(idle))
     got = [c[0] for c in sink.calls]
@@ -896,11 +900,16 @@ def test_corner_guard_fires_once_per_entry():
     """The corner guard pauses once per entry into the zone, not every frame."""
     from hand_gesture_control import CornerGuard
     guard = CornerGuard()
-    assert guard.check(True) is True      # first entry fires
+    # A pointer parked in a corner at launch is not a gesture: the guard starts
+    # disarmed and only fires after the pointer has been seen outside the zone
+    # (Dec 10 log: the app paused at startup with no gesture behind it).
+    assert guard.check(True) is False     # parked at launch: no pause
+    assert guard.check(False) is False    # leaves the corner: now armed
+    assert guard.check(True) is True      # first real entry fires
     assert guard.check(True) is False     # still in the corner: no repeat
     assert guard.check(False) is False
     assert guard.check(True) is True      # a fresh entry fires again
-    print("ok corner guard latches once per entry")
+    print("ok corner guard latches once per entry, and not before it is armed")
 
 
 def test_cursor_moves_in_video_mode_without_a_player_window():
@@ -1036,6 +1045,229 @@ def test_single_instance_guard_refuses_a_second_launch():
                             cwd=os.path.dirname(os.path.abspath(__file__)))
     assert result.returncode == 3, f"second process was allowed (rc={result.returncode})"
     print("ok single-instance guard refuses a second launch")
+
+
+def test_pointer_deadzone_ignores_hand_jitter():
+    """The complaint behind this work: the cursor shakes while the hand is still."""
+    sink = NullSink()
+    disp = Dispatcher(sink, cfg(pointer_deadzone=0.02, smoothing=0.0, sensitivity=1.0,
+                                pointer_gain_center=1.0, pointer_gain_edge=1.0))
+    base = disp._map_to_screen((0.5, 0.5, 0.0))
+    for dx, dy in ((0.004, 0.0), (-0.003, 0.004), (0.0, -0.005), (0.012, 0.010)):
+        moved = disp._map_to_screen((0.5 + dx, 0.5 + dy, 0.0))
+        assert abs(moved[0] - base[0]) < 1e-9, (dx, dy, moved, base)
+        assert abs(moved[1] - base[1]) < 1e-9, (dx, dy, moved, base)
+    print("ok hand jitter inside the deadzone does not move the cursor")
+
+
+def test_pointer_leaves_the_deadzone_without_jumping():
+    """Leaving the deadzone must not snap the cursor to the new position."""
+    common = dict(smoothing=0.0, sensitivity=1.0, pointer_gain_center=1.0,
+                  pointer_gain_edge=1.0)
+    damped = Dispatcher(NullSink(), cfg(pointer_deadzone=0.02, **common))
+    plain = Dispatcher(NullSink(), cfg(pointer_deadzone=0.0, **common))
+    start = damped._map_to_screen((0.5, 0.5, 0.0))
+    plain._map_to_screen((0.5, 0.5, 0.0))
+    inside = damped._map_to_screen((0.519, 0.5, 0.0))
+    assert inside[0] == start[0], (inside, start)      # still inside: nothing moved
+    outside = damped._map_to_screen((0.521, 0.5, 0.0))
+    full = plain._map_to_screen((0.521, 0.5, 0.0))
+    moved = abs(outside[0] - start[0])
+    assert moved > 0.0, (outside, start)
+    assert moved < 0.2 * abs(full[0] - start[0]), (moved, full, start)
+    print("ok leaving the deadzone moves the cursor smoothly, without a jump")
+
+
+def test_pointer_gain_makes_the_edges_faster():
+    """Fine control in the middle, fast travel near the edges."""
+    common = dict(smoothing=0.0, sensitivity=1.0, pointer_deadzone=0.0,
+                  pointer_gain_center=0.5, pointer_gain_edge=1.5)
+    centre = Dispatcher(NullSink(), cfg(**common))
+    edge = Dispatcher(NullSink(), cfg(**common))
+    c0 = centre._map_to_screen((0.50, 0.5, 0.0))
+    c1 = centre._map_to_screen((0.54, 0.5, 0.0))       # a 4% step near the middle
+    e0 = edge._map_to_screen((0.68, 0.5, 0.0))
+    e1 = edge._map_to_screen((0.72, 0.5, 0.0))         # the same 4% step nearer the edge
+    centre_step = abs(c1[0] - c0[0])
+    edge_step = abs(e1[0] - e0[0])
+    assert centre_step > 0.0, (c0, c1)
+    assert edge_step > centre_step * 1.2, (centre_step, edge_step)
+    print("ok the same hand movement travels further near the edges")
+
+
+def test_pointer_smoothing_trades_lag_for_steadiness():
+    common = dict(sensitivity=1.0, pointer_deadzone=0.0, pointer_gain_center=1.0,
+                  pointer_gain_edge=1.0)
+    sharp = Dispatcher(NullSink(), cfg(smoothing=0.0, **common))
+    soft = Dispatcher(NullSink(), cfg(smoothing=0.8, **common))
+    sharp._map_to_screen((0.3, 0.5, 0.0))
+    soft._map_to_screen((0.3, 0.5, 0.0))
+    sharp_1 = sharp._map_to_screen((0.6, 0.5, 0.0))
+    soft_1 = soft._map_to_screen((0.6, 0.5, 0.0))
+    sharp_2 = sharp._map_to_screen((0.6, 0.5, 0.0))
+    soft_2 = soft._map_to_screen((0.6, 0.5, 0.0))
+    assert abs(sharp_1[0] - sharp_2[0]) < 1e-6, (sharp_1, sharp_2)
+    assert abs(soft_1[0] - soft_2[0]) > 1.0, (soft_1, soft_2)
+    print("ok smoothing trades a lagging cursor for a steady one")
+
+
+def test_pointer_deadzone_resets_when_the_hand_is_lost():
+    from hand_gesture_control import HandState
+    disp = Dispatcher(NullSink(), cfg(pointer_deadzone=0.02))
+    disp._map_to_screen((0.5, 0.5, 0.0))
+    disp.handle([], HandState())          # the hand disappeared
+    assert disp._last_norm is None, disp._last_norm
+    print("ok the deadzone anchor is dropped when the hand disappears")
+
+
+def test_pointer_presets():
+    from gestures import POINTER_PRESETS, apply_pointer_preset
+    base = cfg()
+    # The shipped defaults are the `precise` preset: he asked for the pointer to
+    # move less by default.
+    assert DEFAULT_CONFIG["pointer_preset"] == "precise"
+    for key, value in POINTER_PRESETS["precise"].items():
+        assert DEFAULT_CONFIG[key] == value, (key, DEFAULT_CONFIG[key], value)
+    normal = apply_pointer_preset(base, "normal")
+    assert normal["sensitivity"] > DEFAULT_CONFIG["sensitivity"]
+    assert apply_pointer_preset(base, "nonsense") == base     # a bad name never breaks startup
+    assert apply_pointer_preset(base, None) == base
+    assert set(POINTER_PRESETS) == {"precise", "normal", "fast"}
+
+    def travel(name):
+        disp = Dispatcher(NullSink(), apply_pointer_preset(base, name))
+        a = disp._map_to_screen((0.45, 0.5, 0.0))
+        b = disp._map_to_screen((0.55, 0.5, 0.0))
+        return abs(b[0] - a[0])
+
+    slow, mid, fast = travel("precise"), travel("normal"), travel("fast")
+    assert slow < mid < fast, (slow, mid, fast)
+    print("ok presets: precise travels least, fast travels most")
+
+
+def test_pointer_needs_a_held_point_pose():
+    """The cursor used to move on a single frame of "one finger up". It now needs
+    the point pose recognised and held, and nothing else may move it."""
+    eng = GestureEngine(cfg())
+    point = make_landmarks(up=("index",))
+    assert "MOVE" not in names(feed(eng, point, 100.0, frames=2)), "two frames is not enough"
+
+    eng = GestureEngine(cfg())
+    ev = feed(eng, point, 100.0, frames=4)
+    assert "MOVE" in names(ev), names(ev)
+
+    for pose in (make_landmarks(up=("index", "middle")),
+                 make_landmarks(up=("index", "middle", "ring", "pinky")),
+                 make_landmarks()):
+        eng = GestureEngine(cfg())
+        ev = feed(eng, pose, 100.0, frames=10)
+        assert "MOVE" not in names(ev), names(ev)
+    print("ok the point pose must be held before the cursor moves")
+
+
+def test_a_half_curled_index_is_not_a_point():
+    """A finger the curl test accepts but that is not really out must not move
+    the cursor: that is what made it move with almost any hand."""
+    eng = GestureEngine(cfg(pointer_min_index_reach=3.0))
+    ev = feed(eng, make_landmarks(up=("index",)), 100.0, frames=10)
+    assert "MOVE" not in names(ev), names(ev)
+    print("ok a half-curled index does not move the cursor")
+
+
+def test_swipe_preset_changes_what_counts_as_a_swipe():
+    """The same unhurried swipe must pass the slow preset and fail the fast one."""
+    def swipe(preset):
+        eng = GestureEngine(apply_swipe_preset(cfg(), preset))
+        palm = make_landmarks(up=("index", "middle", "ring", "pinky"),
+                              thumb_extended=True)
+        # 10 frames over 0.5 s, 2% of the frame each = 0.18 total: deliberate,
+        # not a flick.
+        return names(feed(eng, palm, 100.0, frames=10, dt=0.05,
+                          shift_per_frame=(0.02, 0.0)))
+
+    assert "SWIPE_RIGHT" in swipe("slow"), swipe("slow")
+    assert "SWIPE_RIGHT" not in swipe("fast"), swipe("fast")
+    print("ok swipe presets change the threshold")
+
+
+def test_pose_label_says_what_the_app_sees():
+    eng = GestureEngine(cfg())
+    feed(eng, make_landmarks(up=("index",)), 100.0, frames=4)
+    assert eng.pose_label == "POINT (MOVES CURSOR)", eng.pose_label
+
+    eng = GestureEngine(cfg())
+    feed(eng, make_landmarks(), 100.0, frames=3)
+    assert eng.pose_label == "FIST", eng.pose_label
+
+    eng = GestureEngine(cfg())
+    palm = make_landmarks(up=("index", "middle", "ring", "pinky"), thumb_extended=True)
+    feed(eng, palm, 100.0, frames=3)
+    assert eng.pose_label == "OPEN PALM", eng.pose_label
+    print("ok the pose label names the pose")
+
+
+def test_absolute_mapping_puts_the_hand_where_the_cursor_goes():
+    """The default mapping: the index tip position in the frame IS the cursor
+    position, so the top of the frame is the top of the screen however fast the
+    hand moved, and sensitivity / gain do not bend it."""
+    assert DEFAULT_CONFIG["mapping_mode"] == "absolute"
+    for sens, gain in ((1.0, 1.0), (2.5, 1.6), (0.4, 0.5)):
+        disp = Dispatcher(NullSink(), cfg(mapping_mode="absolute", sensitivity=sens,
+                                          pointer_gain_center=gain,
+                                          pointer_gain_edge=gain, smoothing=0.0,
+                                          pointer_deadzone=0.0))
+        x0, y0 = disp._map_to_screen((0.0, 0.0, 0.0))
+        x1, y1 = disp._map_to_screen((1.0, 1.0, 0.0))
+        w, h = disp.sink.screen_w, disp.sink.screen_h
+        assert x0 < w * 0.02 and y0 < h * 0.02, (x0, y0)
+        assert x1 > w * 0.98 and y1 > h * 0.98, (x1, y1)
+
+    plain = Dispatcher(NullSink(), cfg(mapping_mode="absolute", smoothing=0.0,
+                                       pointer_deadzone=0.0, mapping_inset=0.0))
+    inset = Dispatcher(NullSink(), cfg(mapping_mode="absolute", smoothing=0.0,
+                                       pointer_deadzone=0.0, mapping_inset=0.2))
+    assert (inset._map_to_screen((0.25, 0.5, 0.0))[0]
+            < plain._map_to_screen((0.25, 0.5, 0.0))[0])
+    print("ok absolute mapping maps the frame onto the screen")
+
+
+def test_scroll_survives_move_gating_and_follows_the_hand():
+    """Two fingers up is SCROLL, never MOVE, and hand-down must scroll down."""
+    sink = NullSink()
+    disp = Dispatcher(sink, cfg())
+    eng = GestureEngine(cfg())
+    two = make_landmarks(up=("index", "middle"))
+    for frame in range(6):
+        lm = [(x, y + 0.02 * frame, z) for (x, y, z) in two]
+        disp.handle(eng.update(classify_hand(lm), 100.0 + frame * 0.033),
+                    classify_hand(lm))
+    got = [c[0] for c in sink.calls]
+    assert "move_to" not in got, got
+    scrolls = [c[1][0] for c in sink.calls if c[0] == "scroll"]
+    assert scrolls, got
+    assert all(v < 0 for v in scrolls), scrolls   # negative wheel step = scroll down
+    print("ok two fingers scroll, hand down = scroll down")
+
+
+def test_two_finger_scroll_works_both_ways():
+    """The wheel must move both ways, in mouse AND video mode, and the two-finger
+    pose must never be read as a middle pinch (that silently killed scrolling)."""
+    pose = make_landmarks(up=("index", "middle"))
+    assert not classify_hand(pose).pinch_middle, "the scroll pose is not a pinch"
+    for mode in ("mouse", "media"):
+        for dy, up_wards in ((-0.02, True), (0.02, False)):
+            sink = NullSink()
+            disp = Dispatcher(sink, cfg(start_mode=mode))
+            eng = GestureEngine(cfg())
+            for frame in range(6):
+                lm = [(x, y + dy * frame, z) for (x, y, z) in pose]
+                disp.handle(eng.update(classify_hand(lm), 100.0 + frame * 0.033),
+                            classify_hand(lm))
+            scrolls = [c[1][0] for c in sink.calls if c[0] == "scroll"]
+            assert scrolls, (mode, dy, sink.calls)
+            # hand up = wheel up (positive), hand down = wheel down (negative)
+            assert all((v > 0) == up_wards for v in scrolls), (mode, dy, scrolls)
+    print("ok two fingers scroll both ways in both modes")
 
 
 def main():

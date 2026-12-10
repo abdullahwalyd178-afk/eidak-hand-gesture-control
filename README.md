@@ -79,16 +79,123 @@ Press **M** to switch. | اضغط حرف **M** للتبديل.
 
 **Q** quit · **M** switch mouse/video mode · **P** pause · **+ / −** cursor sensitivity
 
+## Pointer feel | إحساس المؤشر
+
+The cursor response is adjustable, and the values it is using are printed at
+startup and written to `eidak.log`, so a report like "too fast" can be turned
+into a setting.
+
+```bat
+Eidak.exe --preset precise     :: slow and steady, for fine aiming (the default)
+Eidak.exe --preset normal      :: middle ground
+Eidak.exe --preset fast        :: long reach across the screen
+Eidak.exe --smoothing 0.5      :: steadier cursor, a little more lag
+Eidak.exe --deadzone 0.02      :: ignore more hand shake
+```
+
+**Mapping mode.** By default the pointer is *absolute*: the index tip's position
+inside the camera frame is the cursor position, so the top of the frame is the
+top of the screen and the bottom is the bottom, however fast the hand moved
+(touchscreen style). `mapping_inset` shrinks the working rectangle away from the
+frame edge, which is the control when it still moves too much: a bigger inset
+means more hand travel per pixel of cursor travel. Sensitivity and the gains do
+not apply in this mode; smoothing and the deadzone still do. Set
+`"mapping_mode": "relative"` to go back to the older mapping, where sensitivity
+and the presets shape how far the cursor travels.
+
+| Key in `config.json` | What it does | Default |
+|---|---|---|
+| `mapping_mode` | `absolute` (hand position = cursor position) or `relative` | `absolute` |
+| `mapping_inset` | shrink the working rectangle away from the frame edge (0 - 0.45) | `0.0` |
+| `sensitivity` | how far the cursor travels per unit of hand movement | `1.0` |
+| `smoothing` | 0–1, higher = steadier but laggier | `0.55` |
+| `pointer_deadzone` | hand movement smaller than this moves nothing (~12 mm at arm's length) | `0.012` |
+| `pointer_gain_center` | gain near the middle of the frame (fine control) | `0.85` |
+| `pointer_gain_edge` | gain near the edges (fast travel) | `1.25` |
+| `pointer_preset` | which preset these values came from: `precise`, `normal`, `fast`, `custom` | `precise` |
+
+While the app is running, `+` and `-` in the preview window raise and lower
+sensitivity live, and the new value is printed, so it can be found by feel and
+then written into `config.json`.
+
+Command-line flags apply to that run only. To keep a preset, set
+`pointer_preset` in `config.json`; a value you tune by hand in the same file
+still wins over the preset.
+
+المؤشر بقى بيشتغل بطريقة "absolute" زي شاشة اللمس: مكان صباعك في الكاميرا هو
+مكان المؤشر على الشاشة. لو لسه بيتحرك كتير زوّد `mapping_inset` في `config.json`
+(مثلاً 0.15)، ولو عايز ترجع للطريقة القديمة حط `"mapping_mode": "relative"`.
+
+الافتراضي دلوقتي هو `precise` يعني المؤشر بيتحرك أقل. لو لسه سريع عليك جرّب
+`--sensitivity 0.8` أو اضغط `-` في نافذة البرنامج، ولو بقى بطيء استخدم
+`Eidak.exe --preset fast` أو اضغط `+`. القيم اللي شغالة بتتطبع أول ما البرنامج يفتح وبتتكتب في
+`eidak.log`، فتقدر تقول لي الرقم وأنا أظبطه.
+
+## Swipes and gesture feedback | السوايب وتفاعل الإيماءات
+
+Video-mode swipes were the hardest thing to get right, so the thresholds are
+adjustable and every decision is logged.
+
+```bat
+Eidak.exe --swipe-preset slow     :: a calm, small hand movement
+Eidak.exe --swipe-preset normal   :: the default
+Eidak.exe --swipe-preset fast     :: a quick flick only
+```
+
+| Key in `config.json` | What it does | Default |
+|---|---|---|
+| `swipe_min_travel` | how much of the frame the hand must cross | `0.18` |
+| `swipe_window_sec` | how long it has to cross it | `0.40` |
+| `swipe_axis_ratio` | how straight the swipe must be (other axis share) | `0.70` |
+| `swipe_span_ratio` | share of the window observed before deciding | `0.60` |
+| `pointer_min_index_reach` | how far the index must be out to count as a point | `1.45` |
+| `pointer_confirm_frames` | frames the point pose must hold before the cursor moves | `3` |
+| `gesture_lockout_sec` | silence after a gesture, so one pose cannot fire two | `0.25` |
+
+The HUD shows `HAND: <pose>` next to the mode, so a gesture that does not fire
+can be told apart from one that is not recognised at all, and `eidak.log` has a
+line for every recognised gesture and every rejected swipe (travel, elapsed
+time, reason).
+
+اختصار بالعربي: لو السوايب مش بيتحرك بسهولة استخدم `Eidak.exe --swipe-preset slow`،
+ولو بيتحرك بالغلط استخدم `--swipe-preset fast`. شوف كلمة `HAND:` في الشاشة عشان
+تعرف البرنامج شايف إيدك إزاي، ولو حاجة مش شغالة ابعتلي آخر سطور من `eidak.log`.
+
 ## Camera reliability | معالجة مشاكل الكاميرا
 
 Built specifically to survive flaky cameras:
 
 - **Auto-probing** of camera indices 0–4 and every Windows driver path (DirectShow, MediaFoundation) — it finds the working one itself.
+- **Open ladder.** A plain camera open is not always enough, so every index is
+  asked for **MJPG 1280x720**, then **YUY2 1280x720**, then the driver's own
+  defaults, on DirectShow, then MediaFoundation, then the default backend. The
+  first combination that delivers a live frame wins, and it is remembered for the
+  next launch. A camera that only opens one specific way is no longer given up on.
 - **Frame validation** — a camera that opens but sends black/empty frames is rejected.
+- **Virtual cameras are skipped.** OBS, a phone-link app or a driver placeholder opens
+  like a real camera but only ever sends one still image (usually a "This camera is
+  not available" picture). Eidak compares several frames, sees that nothing moves,
+  and moves on to the next camera instead of freezing on that picture.
 - **Auto-reconnect** with backoff if the camera freezes or is unplugged mid-run; the app recovers alone when it comes back.
 - **Low-light warning** on screen when the room is too dark for reliable tracking.
 - **`Diagnose-Camera.bat`** — standalone report of every camera and driver, for troubleshooting.
 - Settings (camera index, sensitivity, speeds…) live in `config.json` after the first run.
+
+### Choosing a camera by hand | اختيار الكاميرا بإيدك
+
+```bat
+Eidak.exe --list-cameras          :: كل كاميرا على الجهاز: رقمها ودقتها ونوعها
+Eidak.exe --camera 0              :: شغّل على كاميرا رقم 0
+```
+
+`--list-cameras` prints one line per camera index with its resolution and whether it
+is usable, a still image (a virtual camera), or grayscale/IR. `--camera N` starts
+Eidak on that camera **for that run only** — it is not written into `config.json`, so
+the next launch goes back to automatic. Running from source, the same flags work as
+`python hand_gesture_control.py --list-cameras` and `--camera N`.
+
+أول مرة: شغّل `Eidak.exe --list-cameras` واقرا الأرقام، وبعدين شغّل بالرقم اللي عايزه.
+`--camera` بيخص الشغلة دي بس، مش بيحفظ في `config.json`.
 
 Emergency stop: slam the **real** mouse into any screen corner (PyAutoGUI fail-safe). The hand-driven cursor stays at least 12 px from the edges, so the app never triggers it by itself — and reaching a corner now **pauses** Eidak instead of closing it (open palm or **P** resumes).
 
@@ -109,6 +216,7 @@ uploaded or sent anywhere. No account, no internet needed after installation.
 
 ```bash
 python test_gestures.py     # headless gesture-logic tests (no camera needed)
+python hand_gesture_control.py --list-cameras
 python hand_gesture_control.py --diagnose
 python hand_gesture_control.py --mode media --camera 1 --sensitivity 1.6
 ```

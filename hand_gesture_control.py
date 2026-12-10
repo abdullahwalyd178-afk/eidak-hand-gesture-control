@@ -63,6 +63,7 @@ from camera import (
     NO_DEVICE,
     OPENED_NO_FRAMES,
     BLACK_FRAMES,
+    STATIC_FRAMES,
     PRIVACY_HINT,
 )
 from gestures import (
@@ -85,6 +86,11 @@ from gestures import (
     PyAutoSink,
     NullSink,
     Dispatcher,
+    POINTER_PRESETS,
+    SWIPE_PRESETS,
+    apply_pointer_preset,
+    apply_swipe_preset,
+    set_event_logger,
 )
 
 
@@ -93,6 +99,22 @@ DEFAULT_CONFIG = {
     "camera_strict": False,        # True = only try camera_index (--camera)
     "last_camera": None,           # learned: {"index": int, "backend": int}
     "skip_grayscale_cameras": True,  # skip IR/virtual grayscale cameras when probing
+    # Virtual cameras (OBS, phone-link apps, driver placeholders) open fine and
+    # stream one still image. Reject those during the scan and try the next one.
+    "skip_static_cameras": True,
+    "static_sample_frames": 8,     # frames compared before calling a camera static
+    "static_sample_sec": 0.8,      # ...and how long we wait for them
+    "static_max_diff": 0.5,        # mean frame-to-frame difference that still counts as "nothing moved"
+    "static_max_changed": 0.005,   # ...and the share of pixels allowed to change
+    "static_min_brightness": 20,   # darker than this: the low-light path decides, never this check
+    # Every camera index is asked for an explicit FOURCC and resolution before the
+    # driver's defaults are left alone: a camera that refuses a plain open often
+    # accepts a specific one (Dec 10: the Windows Camera app opened camera 0,
+    # OpenCV could not open it on either backend).
+    "camera_open_width": 1280,
+    "camera_open_height": 720,
+    "allow_default_backend": True,   # Windows only: after DSHOW and MSMF, let OpenCV choose
+    "camera_probe_budget_sec": 20.0,  # stop walking the ladder after this long
     "mjpg": True,                  # request MJPG compression (USB bandwidth)
     "freeze_reconnect_sec": 4.0,   # identical frames for this long = frozen camera
     "frame_width": 640,            # 640x480 keeps CPU low on modest hardware
@@ -100,24 +122,51 @@ DEFAULT_CONFIG = {
     "max_num_hands": 1,
     "detection_confidence": 0.65,
     "tracking_confidence": 0.55,
-    "smoothing": 0.35,             # 0..1, higher = steadier cursor
+    "smoothing": 0.55,             # 0..1, higher = steadier but laggier cursor
+    # Pointer response. `sensitivity` is how far the cursor travels per unit of
+    # hand movement, `pointer_deadzone` drops hand jitter smaller than that
+    # (normalized frame units; 0.008 is about 8 mm at arm's length), and the two
+    # gains shape the response so the middle of the frame can be fine while the
+    # edges travel fast. POINTER_PRESETS in gestures.py ships precise/normal/fast.
+    # The defaults ARE the `precise` preset: he asked for the pointer to move
+    # less by default, with the option to speed it up.
+    # Absolute mapping is the default: the index tip position in the frame is
+    # the cursor position, so the pointer goes where the hand is however fast it
+    # moved. `mapping_inset` shrinks the working rectangle away from the frame
+    # edge - the bigger it is, the more hand travel per pixel of cursor travel.
+    "mapping_mode": "absolute",    # absolute (touchscreen-style) | relative
+    "mapping_inset": 0.0,          # 0.0 = the whole frame is the working rectangle
+    "pointer_preset": "precise",   # names the preset these values came from
+    "pointer_deadzone": 0.012,     # jitter below this moves nothing
+    "pointer_gain_center": 0.85,   # gain multiplier near the middle of the frame
+    "pointer_gain_edge": 1.25,     # ...and near the edges
     # Media keys only fire when a window whose title contains one of these
     # tokens is focused (Windows). Empty list = send to any window.
     "media_window_allowlist": ["youtube", "netflix", "vlc", "mpv", "media player",
                                "kodi", "plex", "spotify", "disney", "prime video",
                                "twitch", "dailymotion", "mpc-hc", "kmplayer", "potplayer"],
-    "sensitivity": 1.4,            # cursor speed multiplier
+    "sensitivity": 1.0,            # cursor speed multiplier (precise preset)
     "control_margin": 0.18,        # camera-area margin mapped to full screen
     "click_debounce_sec": 0.12,    # must stay well below double_click_window_sec
     "double_click_window_sec": 0.40,
     "drag_hold_sec": 0.30,
     "scroll_gain": 900,
-    "swipe_window_sec": 0.30,
-    "swipe_min_travel": 0.22,      # normalized frame units
+    # Swipe tuning. A slow deliberate swipe used to fail with no feedback, so the
+    # defaults are the `normal` preset: 18% of the frame inside 0.40 s.
+    "swipe_preset": "normal",      # slow | normal | fast | custom
+    "swipe_window_sec": 0.40,      # the movement must happen inside this window
+    "swipe_min_travel": 0.18,      # normalized frame units
+    "swipe_axis_ratio": 0.70,      # the other axis must stay under this share of it
+    "swipe_span_ratio": 0.60,      # share of the window that must be observed first
     "hold_trigger_sec": 0.50,      # palm / fingers holds
     "fist_hold_sec": 1.00,            # hold time for ONE fist
     "fist_confirm_window_sec": 3.0,  # close needs a SECOND fist within this window
     "gesture_cooldown_sec": 0.80,
+    # MOVE needs the point pose to be recognised and held, and a gesture locks
+    # the others out briefly so a pose change cannot fire two things at once.
+    "pointer_min_index_reach": 1.45,  # index tip must be this far from the wrist (x hand size)
+    "pointer_confirm_frames": 3,      # ...for this many frames before the cursor moves
+    "gesture_lockout_sec": 0.25,      # silence after any gesture fires
     "pinch_ratio": 0.35,           # pinch distance / hand size
     "camera_reconnect_max_sec": 20,
     "start_mode": "mouse",         # mouse | media
@@ -279,6 +328,15 @@ _CONFIG_RANGES = {
     "detection_confidence": (0.0, 1.0),
     "tracking_confidence": (0.0, 1.0),
     "smoothing": (0.0, 1.0),
+    "pointer_deadzone": (0.0, 0.2),
+    "pointer_gain_center": (0.2, 3.0),
+    "pointer_gain_edge": (0.2, 3.0),
+    "mapping_inset": (0.0, 0.45),
+    "pointer_min_index_reach": (1.0, 3.0),
+    "pointer_confirm_frames": (1, 30),
+    "gesture_lockout_sec": (0.0, 2.0),
+    "swipe_axis_ratio": (0.1, 1.0),
+    "swipe_span_ratio": (0.1, 1.0),
     "sensitivity": (0.1, 10.0),
     "control_margin": (0.0, 0.49),
     "click_debounce_sec": (0.0, 2.0),
@@ -294,6 +352,14 @@ _CONFIG_RANGES = {
     "pinch_ratio": (0.0, 1.0),
     "camera_reconnect_max_sec": (1, 300),
     "low_light_threshold": (0, 255),
+    "static_sample_frames": (3, 60),
+    "static_sample_sec": (0.1, 10.0),
+    "static_max_diff": (0.0, 20.0),
+    "static_max_changed": (0.0, 1.0),
+    "static_min_brightness": (0, 255),
+    "camera_open_width": (160, 3840),
+    "camera_open_height": (120, 2160),
+    "camera_probe_budget_sec": (5.0, 120.0),
     "edge_margin_px": (12, 100),
     "failsafe_zone_px": (1, 20),
     "stab_window_frames": (1, 30),
@@ -308,11 +374,15 @@ _CONFIG_RANGES = {
 _CONFIG_INT_KEYS = {
     "camera_index", "frame_width", "frame_height", "max_num_hands",
     "low_light_threshold", "edge_margin_px", "stab_window_frames",
-    "pinch_confirm_frames", "failsafe_zone_px",
+    "pinch_confirm_frames", "failsafe_zone_px", "static_sample_frames",
+    "static_min_brightness", "camera_open_width", "camera_open_height",
 }
 
 _CONFIG_CHOICES = {
     "start_mode": ("mouse", "media"),
+    "pointer_preset": ("precise", "normal", "fast", "custom"),
+    "swipe_preset": ("slow", "normal", "fast", "custom"),
+    "mapping_mode": ("absolute", "relative"),
 }
 
 
@@ -370,6 +440,10 @@ def load_config() -> dict:
             with open(CONFIG_PATH, "r", encoding="utf-8") as fh:
                 user_cfg = json.load(fh)
             if isinstance(user_cfg, dict):
+                # A saved pointer preset sets the base; a hand-tuned value in
+                # the same file still wins over it.
+                cfg = apply_pointer_preset(cfg, user_cfg.get("pointer_preset"))
+                cfg = apply_swipe_preset(cfg, user_cfg.get("swipe_preset"))
                 cfg.update(user_cfg)
     except Exception as exc:  # corrupt config should never kill the app
         print(f"[config] could not read config.json ({exc}); using defaults")
@@ -392,13 +466,16 @@ def save_config(cfg: dict) -> None:
 # HUD drawing
 # --------------------------------------------------------------------------
 def draw_hud(frame, mode: str, paused: bool, gesture: str, fps: float, status: str,
-             low_light: bool, hand_found: bool, active_window: str = "") -> None:
+             low_light: bool, hand_found: bool, active_window: str = "",
+             pose: str = "", mapping: str = "") -> None:
     h, w = frame.shape[:2]
     overlay = frame.copy()
     cv2.rectangle(overlay, (0, 0), (w, 92), (20, 20, 20), -1)
     cv2.addWeighted(overlay, 0.65, frame, 0.35, 0, frame)
 
     mode_txt = "MOUSE MODE" if mode == "mouse" else "VIDEO MODE"
+    if mapping:
+        mode_txt += "  |  %s POINTER" % mapping.upper()
     if mode != "mouse" and active_window:
         mode_txt += f"  |  {active_window[:38]}"
     color = (0, 220, 120) if mode == "mouse" else (255, 170, 40)
@@ -413,6 +490,12 @@ def draw_hud(frame, mode: str, paused: bool, gesture: str, fps: float, status: s
     elif gesture:
         cv2.putText(frame, gesture, (w // 2 - 80, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
                     (0, 255, 255), 2)
+
+    if pose:
+        # What the app thinks the hand is doing, so a gesture that does not fire
+        # can be told apart from one that is not recognised at all.
+        cv2.putText(frame, "HAND: " + pose, (w - 330, 66),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
 
     line = status
     if not line:
@@ -498,20 +581,28 @@ class CornerGuard:
     """Latch for the corner fail-safe: fires once per entry into the zone.
 
     Without the latch, a pointer parked in a corner re-fired the guard on every
-    frame and printed the same message thirty times a second."""
+    frame and printed the same message thirty times a second.
+
+    The guard also starts disarmed, and only arms once the pointer has been seen
+    outside the zone. A launch with the physical mouse already parked in a corner
+    used to pause Eidak before a single frame was processed - the Dec 10 log
+    shows "Paused: the mouse is in a screen corner." with no gesture behind it.
+    A real corner slam always leaves the zone first, so it still fires."""
 
     def __init__(self) -> None:
         self._latched = False
+        self._armed = False
 
     def check(self, in_zone: bool) -> bool:
         """True exactly once for each fresh entry into the corner zone."""
-        if in_zone:
-            if self._latched:
-                return False
-            self._latched = True
-            return True
-        self._latched = False
-        return False
+        if not in_zone:
+            self._armed = True
+            self._latched = False
+            return False
+        if not self._armed or self._latched:
+            return False
+        self._latched = True
+        return True
 
 
 def _failsafe_corner_hit(zone_px: int = 3) -> bool:
@@ -540,6 +631,53 @@ def _config_to_save(cfg: dict, persist_skip: Optional[dict] = None) -> dict:
     return saved
 
 
+def camera_failure_lines(camera) -> List[str]:
+    """The message shown when no usable camera could be opened.
+
+    Every hint here has to work for a packaged Eidak.exe on a machine with no
+    Python, so it names the exe and never `python hand_gesture_control.py`.
+    The per-camera summary matters most: a real camera that fails to open used
+    to be skipped in silence for a virtual one that did (Dec 10 review)."""
+    lines = ["Could not open a usable camera."]
+    if camera.failure_kind == STATIC_FRAMES:
+        lines += [
+            "A camera opened but only ever sends the same still image - that is a",
+            "virtual camera (OBS, a phone-link app, or a driver placeholder), not the",
+            "laptop's own camera. It cannot see your hand, so Eidak skips it now.",
+            "  - close the app behind that virtual camera, or",
+            "  - start Eidak on the real camera (see the list below)",
+        ]
+    elif camera.failure_kind == OPENED_NO_FRAMES:
+        lines += [
+            "A camera was found but delivered no frames.",
+            "  - close other apps that use the camera (Zoom/Teams/Camera app)",
+            "  - " + PRIVACY_HINT,
+        ]
+    elif camera.failure_kind == BLACK_FRAMES:
+        lines += [
+            "The camera only sends black or grayscale frames - check the lens cover;",
+            "an IR-only camera (e.g. Windows Hello) cannot be used for hand tracking.",
+        ]
+    else:
+        lines += [
+            "No usable camera was detected - check the cable / drivers, that no other",
+            "app is using the webcam, and the Windows camera privacy settings.",
+        ]
+    summary = camera.index_summary()
+    if summary:
+        lines.append("What was tried:")
+        lines += ["  " + line for line in summary]
+        if any("did not open" in line for line in summary):
+            # cv2 only reports that a camera would not open, never why, so name
+            # the usual causes instead of leaving the line bare.
+            lines.append('  ("did not open" = in use by another app, blocked in Windows'
+                         ' camera privacy settings, or no driver)')
+        lines.append("Every backend, format and resolution tried is in eidak.log.")
+    lines.append("List the cameras and pick one:  Eidak.exe --list-cameras")
+    lines.append("Run  Eidak.exe --diagnose  for a full camera report.")
+    return lines
+
+
 def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
     log = _setup_logging()
     missing = []
@@ -556,32 +694,52 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
                       log)
         return 1
 
+    log.info("pointer: mapping=%s inset=%.2f preset=%s sensitivity=%.2f "
+             "smoothing=%.2f deadzone=%.3f gain_center=%.2f gain_edge=%.2f",
+             cfg.get("mapping_mode", "absolute"),
+             float(cfg.get("mapping_inset", 0.0)),
+             cfg.get("pointer_preset", "custom"), float(cfg["sensitivity"]),
+             float(cfg["smoothing"]), float(cfg.get("pointer_deadzone", 0.0)),
+             float(cfg.get("pointer_gain_center", 1.0)),
+             float(cfg.get("pointer_gain_edge", 1.0)))
+    print("Pointer: %s mapping, inset %.2f, preset %s - sensitivity %.2f, "
+          "smoothing %.2f, deadzone %.3f, gain %.2f/%.2f" % (
+              cfg.get("mapping_mode", "absolute"),
+              float(cfg.get("mapping_inset", 0.0)),
+              cfg.get("pointer_preset", "custom"), float(cfg["sensitivity"]),
+              float(cfg["smoothing"]), float(cfg.get("pointer_deadzone", 0.0)),
+              float(cfg.get("pointer_gain_center", 1.0)),
+              float(cfg.get("pointer_gain_edge", 1.0))))
+
+    log.info("swipe: preset=%s travel=%.2f window=%.2fs axis=%.2f span=%.2f "
+             "lockout=%.2fs",
+             cfg.get("swipe_preset", "custom"), float(cfg["swipe_min_travel"]),
+             float(cfg["swipe_window_sec"]), float(cfg.get("swipe_axis_ratio", 0.7)),
+             float(cfg.get("swipe_span_ratio", 0.6)),
+             float(cfg.get("gesture_lockout_sec", 0.25)))
+    print("Swipe: %s - %d%% of the frame in %.2fs" % (
+        cfg.get("swipe_preset", "custom"),
+        round(100 * float(cfg["swipe_min_travel"])), float(cfg["swipe_window_sec"])))
+
+    def _log_gesture(kind, fields):
+        log.info("gesture %s %s", kind,
+                 " ".join("%s=%s" % (k, v) for k, v in fields.items()))
+
+    set_event_logger(_log_gesture)
+
     camera = CameraManager(cfg)
     print("Looking for a working camera...")
     if not camera.open(progress=lambda msg: print("  " + msg)):
-        lines = ["Could not open any camera."]
-        if camera.failure_kind == OPENED_NO_FRAMES:
-            lines += [
-                "A camera was found but delivered no frames.",
-                "  - close other apps that use the camera (Zoom/Teams/Camera app)",
-                "  - " + PRIVACY_HINT,
-            ]
-        elif camera.failure_kind == BLACK_FRAMES:
-            lines += [
-                "The camera only sends black or grayscale frames - check the lens cover;",
-                "an IR-only camera (e.g. Windows Hello) cannot be used for hand tracking.",
-            ]
-        else:
-            lines += [
-                "No usable camera was detected - check the cable / drivers, that no other",
-                "app is using the webcam, and the Windows camera privacy settings.",
-            ]
-        lines.append("Run  python hand_gesture_control.py --diagnose  for a full camera report.")
         log.warning("camera open failed: %s (%s)", camera.failure_kind or NO_DEVICE,
                     camera.last_error)
-        _report_fatal("\n".join(lines), log)
+        for line in camera.attempt_summary():
+            log.warning("camera probe: %s", line)
+        _report_fatal("\n".join(camera_failure_lines(camera)), log)
         return 1
-    print(f"Camera {camera.active_index} via {camera.backend_name} is running.")
+    print(f"Camera {camera.active_index} via {camera.backend_name} "
+          f"({camera.rung_name or 'driver defaults'}) is running.")
+    for line in camera.attempt_summary():
+        log.info("camera probe: %s", line)
 
     # Camera is already open. Guard every later initialization so a failure
     # (PyAutoGUI screen lookup, MediaPipe model creation, or window creation)
@@ -734,17 +892,28 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
                     idle_frame = 0
                 elif idle_since is None:
                     idle_since = now
-                try:
-                    dispatcher.handle(events, state)
-                except pyautogui.FailSafeException:
-                    # pyautogui's own fail-safe fired (the physical mouse is in a
-                    # corner). Never leave a held button behind, and never quit:
-                    # pause so the app survives the corner (review item).
-                    _pause_for_corner("Paused: the mouse is in a screen corner.")
-                    continue
+                # Corner fail-safe, checked BEFORE pyautogui is asked to move the
+                # cursor (item 3a). Two reasons it comes first: pyautogui refuses
+                # the move while the physical mouse sits in a corner, and a pointer
+                # parked there at launch is not a gesture, so it must not pause
+                # Eidak before it has processed a single frame (Dec 10 log).
+                if _failsafe_corner_hit(corner_zone):
+                    if corner_guard.check(True):
+                        _pause_for_corner("Paused: the mouse is in a screen corner.")
+                else:
+                    corner_guard.check(False)
+                    try:
+                        dispatcher.handle(events, state)
+                    except pyautogui.FailSafeException:
+                        # The physical mouse reached a corner between the check and
+                        # the move. Never leave a held button behind, and never quit:
+                        # pause once per fresh entry (review item).
+                        if corner_guard.check(True):
+                            _pause_for_corner("Paused: the mouse is in a screen corner.")
                 frame_errors = 0
             except pyautogui.FailSafeException:
-                _pause_for_corner("Paused: the mouse is in a screen corner.")
+                if corner_guard.check(True):
+                    _pause_for_corner("Paused: the mouse is in a screen corner.")
                 continue
             except Exception:
                 frame_errors += 1
@@ -754,19 +923,17 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
                     return 1
                 continue
 
-            # Per-frame corner guard: catches corner-slams between pyautogui calls
-            # (item 3a). It pauses once per entry, never quits.
-            if corner_guard.check(_failsafe_corner_hit(corner_zone)):
-                _pause_for_corner("Paused: the mouse is in a screen corner.")
-
             dt = now - prev_t
             prev_t = now
             if dt > 0:
                 fps = 0.9 * fps + 0.1 * (1.0 / dt)
 
+            dispatcher.pose_label = pipeline.engine.pose_label
             draw_hud(frame, dispatcher.mode, dispatcher.paused, pipeline.last_gesture,
                      fps, dispatcher.notice or status, camera.low_light, state.found,
-                     active_window=dispatcher.active_window)
+                     active_window=dispatcher.active_window,
+                     pose=pipeline.engine.pose_label,
+                     mapping=str(cfg.get("mapping_mode", "absolute")))
             cv2.imshow(window, frame)
 
             key = cv2.waitKey(1 if not idle else 10) & 0xFF
@@ -890,6 +1057,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--camera", type=int, help="force a camera index (strict: no fallback)")
     parser.add_argument("--list-cameras", action="store_true", help="list detected cameras and exit")
     parser.add_argument("--sensitivity", type=float, help="cursor sensitivity 0.1 - 10.0")
+    parser.add_argument("--preset", choices=sorted(POINTER_PRESETS),
+                        help="pointer response preset (precise, normal, fast)")
+    parser.add_argument("--smoothing", type=float,
+                        help="cursor smoothing 0.0 - 0.95 (higher = steadier, laggier)")
+    parser.add_argument("--deadzone", type=float,
+                        help="ignore hand jitter smaller than this, 0.0 - 0.2")
+    parser.add_argument("--swipe-preset", choices=sorted(SWIPE_PRESETS),
+                        help="swipe sensitivity preset (slow, normal, fast)")
     parser.add_argument("--diagnose", action="store_true", help="camera diagnostics and exit")
     parser.add_argument("--selftest", action="store_true",
                         help="load MediaPipe and process a frame, then exit (used by CI)")
@@ -928,6 +1103,30 @@ def main(argv: Optional[List[str]] = None) -> int:
             parser.error("--sensitivity must be between 0.1 and 10.0")
         persist_skip["sensitivity"] = cfg["sensitivity"]
         cfg["sensitivity"] = args.sensitivity
+    if args.preset:
+        # A preset is a one-off too: keep every value it sets out of config.json,
+        # or one fast run would quietly become the new default.
+        for _key in POINTER_PRESETS[args.preset]:
+            persist_skip[_key] = cfg[_key]
+        persist_skip["pointer_preset"] = cfg["pointer_preset"]
+        cfg = apply_pointer_preset(cfg, args.preset)
+        cfg["pointer_preset"] = args.preset
+    if args.smoothing is not None:
+        if not 0.0 <= args.smoothing <= 0.95:
+            parser.error("--smoothing must be between 0.0 and 0.95")
+        persist_skip["smoothing"] = cfg["smoothing"]
+        cfg["smoothing"] = args.smoothing
+    if args.deadzone is not None:
+        if not 0.0 <= args.deadzone <= 0.2:
+            parser.error("--deadzone must be between 0.0 and 0.2")
+        persist_skip["pointer_deadzone"] = cfg["pointer_deadzone"]
+        cfg["pointer_deadzone"] = args.deadzone
+    if args.swipe_preset:
+        for _key in SWIPE_PRESETS[args.swipe_preset]:
+            persist_skip[_key] = cfg[_key]
+        persist_skip["swipe_preset"] = cfg["swipe_preset"]
+        cfg = apply_swipe_preset(cfg, args.swipe_preset)
+        cfg["swipe_preset"] = args.swipe_preset
 
     if args.list_cameras:
         return list_cameras(cfg)

@@ -23,6 +23,28 @@ except Exception:  # headless machines / missing display - handled at runtime
     pyautogui = None
 
 
+# --------------------------------------------------------------------------
+# Gesture log: one line per decision, so a log can answer "did it see my hand,
+# did it see the gesture, did it send anything" without guessing.
+# --------------------------------------------------------------------------
+_EVENT_LOGGER = None
+
+
+def set_event_logger(fn) -> None:
+    """Install a callable(kind, fields) that receives every gesture decision."""
+    global _EVENT_LOGGER
+    _EVENT_LOGGER = fn
+
+
+def _log_event(kind: str, **fields) -> None:
+    if _EVENT_LOGGER is None:
+        return
+    try:
+        _EVENT_LOGGER(kind, fields)
+    except Exception:  # logging must never break gesture handling
+        pass
+
+
 def active_window_title() -> str:
     """Title of the foreground window (Windows only; '' anywhere else or on
     any failure, so non-Windows machines simply skip the media-safety gate)."""
@@ -132,7 +154,14 @@ def classify_hand(lm: Landmarks, pinch_ratio: float = 0.35) -> HandState:
     def extended_out(tip):
         return dist(lm[tip], lm[WRIST]) > hand_size * 1.2
     pinch_index = dist(lm[THUMB_TIP], lm[INDEX_TIP]) < hand_size * pinch_ratio and extended_out(INDEX_TIP)
-    pinch_middle = dist(lm[THUMB_TIP], lm[MIDDLE_TIP]) < hand_size * pinch_ratio and extended_out(MIDDLE_TIP)
+    # A middle pinch must be aimed at the MIDDLE finger: in the two-finger scroll
+    # pose the thumb can sit within `pinch_ratio` of both tips, which used to read
+    # as a right-click pinch and silently killed scrolling.
+    pinch_middle = (
+        dist(lm[THUMB_TIP], lm[MIDDLE_TIP]) < hand_size * pinch_ratio
+        and extended_out(MIDDLE_TIP)
+        and dist(lm[THUMB_TIP], lm[MIDDLE_TIP]) < dist(lm[THUMB_TIP], lm[INDEX_TIP])
+    )
     pinch_index_ratio = dist(lm[THUMB_TIP], lm[INDEX_TIP]) / hand_size
     pinch_middle_ratio = dist(lm[THUMB_TIP], lm[MIDDLE_TIP]) / hand_size
     index_reach = dist(lm[INDEX_TIP], lm[WRIST]) / hand_size
@@ -315,6 +344,14 @@ class GestureEngine:
         self._hold_start: Dict[str, float] = {}
         self._fired_holds: set = set()
         self.last_gesture = ""
+        # MOVE needs the index-up pose to be positively recognised, held for a
+        # few frames: one loose frame used to be enough to start moving the
+        # cursor, which made it move with almost any pose.
+        self._pointer_run = 0
+        # A short lockout after any discrete gesture fires, so one pose cannot
+        # bleed into the next one mid-transition.
+        self._last_discrete_t = -1e9
+        self.pose_label = ""
 
     # -- helpers -----------------------------------------------------------
     def _cooled_down(self, name: str, now: float) -> bool:
@@ -330,6 +367,11 @@ class GestureEngine:
     def _mark(self, name: str, now: float) -> None:
         self._last_event_t[name] = now
         self.last_gesture = name
+        self._last_discrete_t = now
+
+    def _locked_out(self, now: float) -> bool:
+        """True while the lockout that follows any gesture is still running."""
+        return now - self._last_discrete_t < float(self.cfg.get("gesture_lockout_sec", 0.25))
 
     def _update_hold(self, key: str, active: bool, need: float, now: float) -> bool:
         """Edge trigger: True once per continuous hold that reaches `need` seconds."""
@@ -355,6 +397,8 @@ class GestureEngine:
         self._dragging = False
         self._hold_start.clear()
         self._fired_holds.clear()
+        self._pointer_run = 0
+        self.pose_label = ""
         return events
 
     # -- main --------------------------------------------------------------
@@ -407,7 +451,18 @@ class GestureEngine:
         self._pinch_middle_down = mid_now
 
         # --- continuous states --------------------------------------------
-        only_index = up == 1 and state.fingers_up.get("index") and not pinch_now
+        # Pointing means the index is clearly OUT, not merely the one finger the
+        # curl test happened to accept: tip-to-wrist must clear the hand size by
+        # a real margin, otherwise a half-curled hand or a tilted fist reads as a
+        # point and the cursor follows it.
+        min_reach = float(self.cfg.get("pointer_min_index_reach", 1.45))
+        index_out = state.index_reach >= min_reach
+        only_index = (
+            up == 1
+            and state.fingers_up.get("index")
+            and not pinch_now
+            and index_out
+        )
         index_middle = (
             up == 2
             and state.fingers_up.get("index")
@@ -415,7 +470,12 @@ class GestureEngine:
             and not pinch_now
             and not state.pinch_middle  # right-click pose must not scroll
         )
-        if only_index or self._dragging:
+        if only_index:
+            self._pointer_run += 1
+        else:
+            self._pointer_run = 0
+        need_frames = max(1, int(self.cfg.get("pointer_confirm_frames", 3)))
+        if self._pointer_run >= need_frames or self._dragging:
             events.append(GestureEvent("MOVE", 0.0))
         if index_middle and len(self._centroid_hist) >= 2:
             _, _, prev_y = self._centroid_hist[-2]
@@ -424,33 +484,49 @@ class GestureEngine:
         # --- swipes (open hand moving fast) --------------------------------
         if up >= 3 and len(self._centroid_hist) >= 3:
             window = float(self.cfg["swipe_window_sec"])
+            span_ratio = float(self.cfg.get("swipe_span_ratio", 0.6))
+            axis_ratio = float(self.cfg.get("swipe_axis_ratio", 0.6))
             t0, x0, y0 = None, None, None
             for t, hx, hy in reversed(self._centroid_hist):
                 if now - t <= window:
                     t0, x0, y0 = t, hx, hy
                 else:
                     break
-            if t0 is not None and now - t0 >= window * 0.6:
+            if t0 is not None and now - t0 >= window * span_ratio:
                 dx, dy = cx - x0, cy - y0
                 travel = float(self.cfg["swipe_min_travel"])
-                if self._cooled_down("swipe", now):
-                    if dx > travel and abs(dy) < travel * 0.6:
-                        events.append(GestureEvent("SWIPE_RIGHT"))
+                if not self._cooled_down("swipe", now) or self._locked_out(now):
+                    _log_event("swipe_rejected", reason="cooldown",
+                               dx=round(dx, 3), dy=round(dy, 3),
+                               need=travel, window=window, fingers=up)
+                else:
+                    name = None
+                    if dx > travel and abs(dy) < travel * axis_ratio:
+                        name = "SWIPE_RIGHT"
+                    elif dx < -travel and abs(dy) < travel * axis_ratio:
+                        name = "SWIPE_LEFT"
+                    elif dy < -travel and abs(dx) < travel * axis_ratio:
+                        name = "SWIPE_UP"
+                    elif dy > travel and abs(dx) < travel * axis_ratio:
+                        name = "SWIPE_DOWN"
+                    if name:
+                        _log_event("swipe", gesture=name, dx=round(dx, 3),
+                                   dy=round(dy, 3), need=travel,
+                                   window=window, fingers=up)
+                        events.append(GestureEvent(name))
                         self._mark("swipe", now)
-                    elif dx < -travel and abs(dy) < travel * 0.6:
-                        events.append(GestureEvent("SWIPE_LEFT"))
-                        self._mark("swipe", now)
-                    elif dy < -travel and abs(dx) < travel * 0.6:
-                        events.append(GestureEvent("SWIPE_UP"))
-                        self._mark("swipe", now)
-                    elif dy > travel and abs(dx) < travel * 0.6:
-                        events.append(GestureEvent("SWIPE_DOWN"))
-                        self._mark("swipe", now)
+                    else:
+                        _log_event("swipe_rejected", reason="short or off-axis",
+                                   dx=round(dx, 3), dy=round(dy, 3),
+                                   need=travel, window=window, fingers=up)
+        elif up >= 3:
+            _log_event("swipe_rejected", reason="not enough frames", fingers=up)
 
         # --- holds ----------------------------------------------------------
         hold_need = float(self.cfg["hold_trigger_sec"])
         palm = up >= 4 and state.thumb_extended and not pinch_now
-        if self._update_hold("palm", palm, hold_need, now) and self._cooled_down("palm", now):
+        if (self._update_hold("palm", palm, hold_need, now)
+                and self._cooled_down("palm", now) and not self._locked_out(now)):
             events.append(GestureEvent("PALM"))
             self._mark("palm", now)
         # One open hand, one action. An earlier build ALSO fired PAUSE_TOGGLE
@@ -459,26 +535,63 @@ class GestureEngine:
         # stays on the keyboard (P), which is documented and unambiguous.
 
         fist = up == 0 and not state.thumb_extended and not pinch_now
-        if self._update_hold("fist", fist, float(self.cfg["fist_hold_sec"]), now) and self._cooled_down("fist", now):
+        if (self._update_hold("fist", fist, float(self.cfg["fist_hold_sec"]), now)
+                and self._cooled_down("fist", now) and not self._locked_out(now)):
             events.append(GestureEvent("FIST"))
             self._mark("fist", now)
 
         three = up == 3 and state.fingers_up.get("index") and state.fingers_up.get("middle") and state.fingers_up.get("ring")
-        if self._update_hold("three", three, hold_need, now) and self._cooled_down("three", now):
+        if (self._update_hold("three", three, hold_need, now)
+                and self._cooled_down("three", now) and not self._locked_out(now)):
             events.append(GestureEvent("THREE_FINGERS"))
             self._mark("three", now)
 
         four_no_thumb = up >= 4 and not state.thumb_extended and not pinch_now
-        if self._update_hold("four", four_no_thumb, hold_need, now) and self._cooled_down("four", now):
+        if (self._update_hold("four", four_no_thumb, hold_need, now)
+                and self._cooled_down("four", now) and not self._locked_out(now)):
             events.append(GestureEvent("FOUR_FINGERS"))
             self._mark("four", now)
 
         thumbs_up = state.thumb_up and up == 0
-        if self._update_hold("thumbsup", thumbs_up, hold_need, now) and self._cooled_down("thumbsup", now):
+        if (self._update_hold("thumbsup", thumbs_up, hold_need, now)
+                and self._cooled_down("thumbsup", now) and not self._locked_out(now)):
             events.append(GestureEvent("THUMBS_UP"))
             self._mark("thumbsup", now)
 
+        self.pose_label = self._describe_pose(
+            state, up, only_index, index_middle, pinch_now, palm, fist, three,
+            four_no_thumb, thumbs_up)
+        for ev in events:
+            _log_event("gesture", gesture=ev.name, value=round(ev.value, 3),
+                       pose=self.pose_label, fingers=up)
         return events
+
+    def _describe_pose(self, state: HandState, up: int, only_index: bool,
+                       index_middle: bool, pinch_now: bool, palm: bool,
+                       fist: bool, three: bool, four_no_thumb: bool,
+                       thumbs_up: bool) -> str:
+        """What the app thinks the hand is doing right now, for the HUD."""
+        if state.pinch_middle:
+            return "PINCH (MIDDLE)"
+        if pinch_now:
+            return "PINCH"
+        if thumbs_up:
+            return "THUMBS UP"
+        if fist:
+            return "FIST"
+        if only_index:
+            return "POINT (MOVES CURSOR)"
+        if index_middle:
+            return "2 FINGERS (SCROLL)"
+        if three:
+            return "3 FINGERS"
+        if palm:
+            return "OPEN PALM"
+        if four_no_thumb:
+            return "4 FINGERS"
+        if up >= 4:
+            return "OPEN HAND"
+        return "UNRECOGNISED"
 
 
 # --------------------------------------------------------------------------
@@ -543,6 +656,7 @@ class PyAutoSink:
         steps = int(self._scroll_acc)
         if steps:
             self._scroll_acc -= steps
+            _log_event("wheel", steps=steps, pending=round(self._scroll_acc, 2))
             pyautogui.scroll(steps, _pause=False)
 
     def press(self, key: str) -> None:
@@ -550,6 +664,65 @@ class PyAutoSink:
 
     def hotkey(self, *keys: str) -> None:
         pyautogui.hotkey(*keys, _pause=False)
+
+
+# --------------------------------------------------------------------------
+# Pointer response: gain, smoothing and deadzone (the "hard to control" knobs)
+# --------------------------------------------------------------------------
+# `sensitivity` is how far the cursor travels per unit of hand movement;
+# `smoothing` is the EMA factor (higher = steadier but laggier);
+# `pointer_deadzone` drops hand jitter smaller than that, in normalized frame
+# units (0.008 is about 8 mm on an arm's-length frame);
+# `pointer_gain_center` / `pointer_gain_edge` shape the response, so the middle
+# of the frame can be fine while the edges travel fast.
+POINTER_PRESETS: Dict[str, Dict[str, float]] = {
+    "precise": {"sensitivity": 1.0, "smoothing": 0.55, "pointer_deadzone": 0.012,
+                "pointer_gain_center": 0.85, "pointer_gain_edge": 1.25},
+    "normal": {"sensitivity": 1.4, "smoothing": 0.35, "pointer_deadzone": 0.008,
+               "pointer_gain_center": 1.0, "pointer_gain_edge": 1.0},
+    "fast": {"sensitivity": 2.1, "smoothing": 0.20, "pointer_deadzone": 0.005,
+             "pointer_gain_center": 1.1, "pointer_gain_edge": 1.35},
+}
+
+
+def apply_pointer_preset(cfg: dict, name: Optional[str]) -> dict:
+    """Return a copy of `cfg` with a named pointer preset applied.
+
+    An unknown or missing name leaves the config alone, so a stale config.json
+    can never break startup. `custom` means "the values in the file are already
+    what I want" and is likewise a no-op."""
+    out = dict(cfg)
+    preset = POINTER_PRESETS.get(str(name).lower()) if name else None
+    if preset:
+        out.update(preset)
+    return out
+
+
+# --------------------------------------------------------------------------
+# Swipe tuning. A slow deliberate swipe used to fail silently: it has to move
+# more than `swipe_min_travel` of the frame inside `swipe_window_sec`, with the
+# other axis under `swipe_axis_ratio` of that travel, and at least
+# `swipe_span_ratio` of the window must have been observed.
+# --------------------------------------------------------------------------
+SWIPE_PRESETS: Dict[str, Dict[str, float]] = {
+    # a calm, small hand movement - best for someone who found the swipe hard
+    "slow": {"swipe_min_travel": 0.12, "swipe_window_sec": 0.60,
+             "swipe_axis_ratio": 0.85, "swipe_span_ratio": 0.5},
+    "normal": {"swipe_min_travel": 0.18, "swipe_window_sec": 0.40,
+               "swipe_axis_ratio": 0.70, "swipe_span_ratio": 0.6},
+    # a quick flick across the frame, for someone who keeps triggering it by accident
+    "fast": {"swipe_min_travel": 0.26, "swipe_window_sec": 0.25,
+             "swipe_axis_ratio": 0.55, "swipe_span_ratio": 0.7},
+}
+
+
+def apply_swipe_preset(cfg: dict, name: Optional[str]) -> dict:
+    """Return a copy of `cfg` with a named swipe preset applied (unknown = no-op)."""
+    out = dict(cfg)
+    preset = SWIPE_PRESETS.get(str(name).lower()) if name else None
+    if preset:
+        out.update(preset)
+    return out
 
 
 class NullSink:
@@ -586,6 +759,8 @@ class Dispatcher:
         self.mode = cfg.get("start_mode", "mouse")
         self._paused = False
         self._smooth: Optional[Tuple[float, float]] = None
+        self._last_norm: Optional[Tuple[float, float]] = None  # deadzone anchor
+        self.pose_label = ""          # what the engine last recognised (for logs/HUD)
         self.active_window = ""      # foreground window title, shown on the HUD
         self._drag_down = False        # we sent mouseDown and still owe a mouseUp
         self._click_pos: Optional[Tuple[float, float]] = None
@@ -620,6 +795,7 @@ class Dispatcher:
             self._end_drag()
         finally:
             self._smooth = None
+            self._last_norm = None
             self._click_pos = None
             self._fist_armed_until = 0.0
             self.notice = ""
@@ -640,24 +816,41 @@ class Dispatcher:
             return state.landmarks[INDEX_MCP]
         return state.index_tip
 
-    def _map_to_screen(self, tip: Point) -> Tuple[float, float]:
-        m = float(self.cfg["control_margin"])
-        nx = (tip[0] - m) / max(1e-6, 1 - 2 * m)
-        ny = (tip[1] - m) / max(1e-6, 1 - 2 * m)
-        nx = min(max(nx, 0.0), 1.0)
-        ny = min(max(ny, 0.0), 1.0)
-        sens = float(self.cfg["sensitivity"])
-        # Sensitivity expands movement around the screen center.
-        sx = 0.5 + (nx - 0.5) * sens
-        sy = 0.5 + (ny - 0.5) * sens
-        # Stay outside the app's own corner zone: PyAutoGUI's fail-safe fires on
-        # the corner pixels, and run()'s corner guard fires inside a small zone
-        # around them, so the app must never be able to drive the pointer there
-        # itself (otherwise reaching for a window's close button paused it).
-        zone = int(self.cfg.get("failsafe_zone_px", 3))
-        edge = max(int(self.cfg.get("edge_margin_px", 12)), zone + 1)
-        x = edge + min(max(sx, 0.0), 1.0) * (self.sink.screen_w - 1 - 2 * edge)
-        y = edge + min(max(sy, 0.0), 1.0) * (self.sink.screen_h - 1 - 2 * edge)
+    def _apply_deadzone(self, nx: float, ny: float) -> Tuple[float, float]:
+        """Ignore hand movement smaller than `pointer_deadzone`.
+
+        A hand held still still jitters a few millimetres, and mapped across a
+        whole screen that jitter is a shaky cursor. Movement inside the deadzone
+        is dropped and the anchor stays put, so slow drift still leaves it after
+        a frame or two; movement beyond it keeps its full distance minus the
+        deadzone, so the cursor never jumps as it leaves.
+        """
+        deadzone = float(self.cfg.get("pointer_deadzone", 0.0))
+        if deadzone <= 0.0 or self._last_norm is None:
+            self._last_norm = (nx, ny)
+            return nx, ny
+        dx = nx - self._last_norm[0]
+        dy = ny - self._last_norm[1]
+        distance = math.hypot(dx, dy)
+        if distance <= deadzone:
+            return self._last_norm
+        scale = (distance - deadzone) / distance
+        moved = (self._last_norm[0] + dx * scale, self._last_norm[1] + dy * scale)
+        self._last_norm = moved
+        return moved
+
+    def _apply_absolute_deadzone(self, nx: float, ny: float) -> Tuple[float, float]:
+        """Freeze on hand jitter, but keep the absolute correspondence."""
+        deadzone = float(self.cfg.get("pointer_deadzone", 0.0))
+        if deadzone <= 0.0 or self._last_norm is None:
+            self._last_norm = (nx, ny)
+            return nx, ny
+        if math.hypot(nx - self._last_norm[0], ny - self._last_norm[1]) <= deadzone:
+            return self._last_norm
+        self._last_norm = (nx, ny)
+        return nx, ny
+
+    def _smooth_to(self, x: float, y: float) -> Tuple[float, float]:
         if self._smooth is None:
             self._smooth = (x, y)
         alpha = 1.0 - float(self.cfg["smoothing"])
@@ -667,9 +860,50 @@ class Dispatcher:
         )
         return self._smooth
 
+    def _screen_point(self, nx: float, ny: float) -> Tuple[float, float]:
+        zone = int(self.cfg.get("failsafe_zone_px", 3))
+        edge = max(int(self.cfg.get("edge_margin_px", 12)), zone + 1)
+        x = edge + min(max(nx, 0.0), 1.0) * (self.sink.screen_w - 1 - 2 * edge)
+        y = edge + min(max(ny, 0.0), 1.0) * (self.sink.screen_h - 1 - 2 * edge)
+        return x, y
+
+    def _map_to_screen(self, tip: Point) -> Tuple[float, float]:
+        mode = str(self.cfg.get("mapping_mode", "absolute")).lower()
+        if mode != "relative":
+            nx, ny = self._apply_absolute_deadzone(float(tip[0]), float(tip[1]))
+            inset = min(max(float(self.cfg.get("mapping_inset", 0.0)), 0.0), 0.45)
+            nx = (nx - inset) / max(1e-6, 1 - 2 * inset)
+            ny = (ny - inset) / max(1e-6, 1 - 2 * inset)
+            return self._smooth_to(*self._screen_point(nx, ny))
+
+        # The deadzone works on the raw frame position, so its size means the
+        # same thing everywhere in the picture.
+        nx, ny = self._apply_deadzone(float(tip[0]), float(tip[1]))
+        m = float(self.cfg["control_margin"])
+        nx = (nx - m) / max(1e-6, 1 - 2 * m)
+        ny = (ny - m) / max(1e-6, 1 - 2 * m)
+        nx = min(max(nx, 0.0), 1.0)
+        ny = min(max(ny, 0.0), 1.0)
+        sens = float(self.cfg["sensitivity"])
+        # Gain: how far the cursor travels per unit of hand movement, and it can
+        # be shaped so the middle of the frame is fine and the edges are fast.
+        gain_center = float(self.cfg.get("pointer_gain_center", 1.0))
+        gain_edge = float(self.cfg.get("pointer_gain_edge", 1.0))
+        radius = min(1.0, math.hypot(nx - 0.5, ny - 0.5) / 0.5)  # 0 centre, 1 corner
+        gain = gain_center + (gain_edge - gain_center) * radius
+        # Sensitivity expands movement around the screen center.
+        sx = 0.5 + (nx - 0.5) * sens * gain
+        sy = 0.5 + (ny - 0.5) * sens * gain
+        # Stay outside the app's own corner zone: PyAutoGUI's fail-safe fires on
+        # the corner pixels, and run()'s corner guard fires inside a small zone
+        # around them, so the app must never be able to drive the pointer there
+        # itself (otherwise reaching for a window's close button paused it).
+        return self._smooth_to(*self._screen_point(sx, sy))
+
     def handle(self, events: List[GestureEvent], state: HandState) -> None:
         if not state.found:
             self._smooth = None  # the next appearance must not glide from a stale spot
+            self._last_norm = None  # ...and must not be deadzoned against it either
         if self._fist_armed_until and time.monotonic() > self._fist_armed_until:
             self._fist_armed_until = 0.0
             self.notice = ""
@@ -709,7 +943,12 @@ class Dispatcher:
             self._drag_down = True
             self.sink.drag_start()
         elif ev.name == "SCROLL":
-            self.sink.scroll(-ev.value * float(self.cfg["scroll_gain"]))
+            # Hand down (positive centroid delta) must scroll DOWN, which is a
+            # negative wheel step in pyautogui's sign convention.
+            amount = -ev.value * float(self.cfg["scroll_gain"])
+            _log_event("scroll", pose=self.pose_label,
+                       delta=round(ev.value, 4), wheel=round(amount, 2))
+            self.sink.scroll(amount)
 
     def _media_target_ok(self) -> bool:
         """Media keys go to WHATEVER window has focus - a space lands as a
@@ -744,6 +983,13 @@ class Dispatcher:
             # froze the cursor and left no way to click it back into focus.
             x, y = self._map_to_screen(self._cursor_point(state))
             self.sink.move_to(x, y)
+            return
+        if ev.name == "SCROLL":
+            # The wheel is mode-independent: two fingers scroll in video mode too.
+            amount = -ev.value * float(self.cfg["scroll_gain"])
+            _log_event("scroll", pose=self.pose_label, mode="media",
+                       delta=round(ev.value, 4), wheel=round(amount, 2))
+            self.sink.scroll(amount)
             return
         if not self._media_target_ok():
             return  # _media_target_ok sets the reason-specific HUD notice

@@ -189,6 +189,42 @@ def test_cli_overrides_are_not_written_to_config():
             hgc.run = original_run
 
 
+def test_a_one_off_preset_is_not_persisted():
+    """`--preset fast` is for one run: it must not quietly become the saved
+    defaults, or the next plain launch is fast too and nobody knows why."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "config.json")
+        original_path = hgc.CONFIG_PATH
+        original_run = hgc.run
+        try:
+            hgc.CONFIG_PATH = path
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"sensitivity": 1.9}, fh)
+            captured = {}
+
+            def fake_run(cfg, persist_skip=None):
+                captured["cfg"] = dict(cfg)
+                hgc.save_config(hgc._config_to_save(cfg, persist_skip))
+                return 0
+
+            hgc.run = fake_run
+            hgc.main(["--preset", "fast"])
+            fast = hgc.POINTER_PRESETS["fast"]
+            check("the preset takes effect for the run",
+                  captured["cfg"]["sensitivity"] == fast["sensitivity"]
+                  and captured["cfg"]["smoothing"] == fast["smoothing"])
+            with open(path, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+            check("the preset's values are not written to config.json",
+                  saved.get("sensitivity") == 1.9
+                  and "pointer_preset" not in saved
+                  and "smoothing" not in saved
+                  and "pointer_deadzone" not in saved)
+        finally:
+            hgc.CONFIG_PATH = original_path
+            hgc.run = original_run
+
+
 def test_reset_config_removes_the_file():
     with tempfile.TemporaryDirectory() as tmpdir:
         path = os.path.join(tmpdir, "config.json")
@@ -252,6 +288,7 @@ def main():
         test_load_config_files(tmpdir)
     test_cli_rejects_invalid_overrides()
     test_cli_overrides_are_not_written_to_config()
+    test_a_one_off_preset_is_not_persisted()
     test_reset_config_removes_the_file()
     test_main_exits_quietly_when_eidak_is_already_running()
     test_edge_margin_cannot_be_smaller_than_the_corner_zone()

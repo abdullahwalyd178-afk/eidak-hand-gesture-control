@@ -40,6 +40,20 @@ Pushing a `v*` tag starts the **Release** workflow, which:
 2. Download `Eidak-windows-x64.zip` from the draft release, extract it, and
    check the download against the `.sha256` file
    (`certutil -hashfile Eidak-windows-x64.zip SHA256`).
+3. Edit the draft body so it stands on its own: the download steps, the
+   SmartScreen note, the checksum command, what changed, and the first-run
+   notes. Those notes must say how to choose a camera, because a machine with a
+   virtual camera (OBS, a phone link) is the most common "it does not work":
+
+   ```
+   Eidak.exe --list-cameras    list every camera with its resolution and kind
+   Eidak.exe --camera 0        start on camera 0 for this run only
+   Eidak.exe --preset precise  slower, steadier cursor (or normal, fast)
+   ```
+
+   The cursor response is the other common complaint, so the notes should say
+   the feel can be changed without editing files, and that the values in use are
+   printed at startup and written to `eidak.log`.
 
 ## 4. 👤 Human only: real-hardware test | اختبار بشري على عتاد حقيقي
 
@@ -47,6 +61,16 @@ On a real Windows PC with a real webcam, run `Eidak\Eidak.exe` from the
 extracted folder and check:
 
 - [ ] The app starts and finds the camera without the Python installer.
+- [ ] `Eidak.exe --list-cameras` prints one line per camera with its resolution
+      and kind, and the `--camera N` line it suggests actually starts the app.
+- [ ] `Eidak.exe --preset precise` and `--preset fast` visibly change how far the
+      cursor moves for the same hand movement, and the startup log line shows the
+      matching values.
+- [ ] With a virtual camera installed (OBS or a phone-link app) and its host app
+      closed, the automatic scan skips it and says so instead of stopping on its
+      "camera not available" still image.
+- [ ] Starting Eidak with the real mouse parked in a screen corner does not
+      start paused.
 - [ ] Mouse mode: cursor move, left click/drag, right click, double click, scroll.
 - [ ] The cursor reaches all four screen corners and the app keeps running
       (it pauses at most; open palm or **P** resumes).

@@ -28,6 +28,7 @@ OK = "OK"
 NO_DEVICE = "NO_DEVICE"                  # nothing opened at all: absent / busy / driver
 OPENED_NO_FRAMES = "OPENED_NO_FRAMES"    # opened but delivered nothing: usually privacy block or a busy app
 BLACK_FRAMES = "BLACK_FRAMES"            # frames arrive but are black: covered lens / IR-only camera
+STATIC_FRAMES = "STATIC_FRAMES"          # frames arrive but never change: a still image, not video
 
 PRIVACY_HINT = "Windows Settings > Privacy & security > Camera: allow desktop apps (ms-settings:privacy-webcam)"
 
@@ -56,6 +57,92 @@ def looks_grayscale(frame: np.ndarray, channel_spread: float = 4.0) -> bool:
     return spread < channel_spread
 
 
+def frame_signature(frame: np.ndarray, step: int = 8) -> Optional[np.ndarray]:
+    """A small, cheap copy of a frame, for comparing one frame with the next.
+
+    640x480 becomes 80x60: enough to notice that a picture changed, cheap enough
+    to run on every probe."""
+    if frame is None or frame.size == 0:
+        return None
+    return frame[::step, ::step].astype(np.int16)
+
+
+def frame_difference(a: np.ndarray, b: np.ndarray) -> float:
+    """Mean absolute difference between two frames (0.0 = identical pixels).
+
+    Two frames of different sizes cannot be compared: reported as `inf` so the
+    caller never mistakes a shape mismatch for a still image."""
+    sa, sb = frame_signature(a), frame_signature(b)
+    if sa is None or sb is None or sa.shape != sb.shape:
+        return float("inf")
+    return float(np.mean(np.abs(sa - sb)))
+
+
+def frame_changed_ratio(a: np.ndarray, b: np.ndarray, pixel_delta: int = 1) -> float:
+    """Fraction of sampled pixels that moved by more than `pixel_delta` levels.
+
+    0.0 means every sampled pixel is unchanged. A live sensor always jitters a
+    little, so this stays well above zero for real video even in a dark room."""
+    sa, sb = frame_signature(a), frame_signature(b)
+    if sa is None or sb is None or sa.shape != sb.shape:
+        return 1.0
+    return float(np.mean(np.abs(sa - sb) > pixel_delta))
+
+
+def frames_are_static(frames: List[np.ndarray], max_diff: float = 0.5,
+                      max_changed: float = 0.005) -> bool:
+    """True when consecutive frames are effectively identical.
+
+    A virtual camera (OBS, a phone-link app, a driver placeholder) opens happily
+    and returns perfectly valid frames, but the frames are one still picture.
+    That is the "This camera is not available" image: the probe used to accept
+    it as a working camera and stopped there (Dec 10 review).
+
+    A real camera never repeats a frame exactly - sensor noise alone keeps every
+    pixel moving a little - so both tests have to say "nothing is happening"
+    before a camera is called static. Two frames are the minimum; with fewer
+    there is nothing to compare and the answer is False (never reject on a guess).
+    """
+    usable = [f for f in frames if f is not None and f.size > 0]
+    if len(usable) < 2:
+        return False
+    diffs = []
+    changed = []
+    for i in range(len(usable) - 1):
+        diffs.append(frame_difference(usable[i], usable[i + 1]))
+        changed.append(frame_changed_ratio(usable[i], usable[i + 1]))
+    return max(diffs) <= max_diff and max(changed) <= max_changed
+
+
+def open_rungs(cfg: dict) -> List[Tuple[str, Optional[str], Optional[int], Optional[int]]]:
+    """The FOURCC / resolution ladder tried on every backend for one camera.
+
+    A plain VideoCapture open is not always enough. On some machines the built-in
+    camera refuses it and only opens when asked for a concrete pixel format and
+    size - on Dec 10 the Windows Camera app opened camera 0 while OpenCV could
+    not open it on either backend. The last rung changes nothing, which is the
+    old behaviour and the right fallback for a camera that dislikes being told
+    what to do.
+
+    Returns (label, fourcc, width, height); a None fourcc/size means "leave it"."""
+    width = int(cfg.get("camera_open_width", 1280))
+    height = int(cfg.get("camera_open_height", 720))
+    return [
+        (f"MJPG {width}x{height}", "MJPG", width, height),
+        (f"YUY2 {width}x{height}", "YUY2", width, height),
+        ("driver defaults", None, None, None),
+    ]
+
+
+def rung_label(fourcc: Optional[str], width: Optional[int], height: Optional[int]) -> str:
+    """Name for one ladder rung, including a remembered one from config.json."""
+    if fourcc and width and height:
+        return f"{fourcc} {width}x{height}"
+    if width and height:
+        return f"{width}x{height}"
+    return "driver defaults"
+
+
 # --------------------------------------------------------------------------
 # Camera manager: the part that treats the camera as unreliable hardware
 # --------------------------------------------------------------------------
@@ -80,6 +167,10 @@ class CameraManager:
         self._reconnect_delay = 1.0
         self.last_error = ""
         self.failure_kind = ""            # one of the classify_attempt codes
+        self.attempts: List[dict] = []    # one record per camera/backend tried
+        self.static_skipped: List[Tuple[int, str]] = []  # still-image cameras
+        self.active_rung: dict = {}       # the ladder rung that opened
+        self.rung_name = ""
         self.low_light = False
         self._last_sig: Optional[np.ndarray] = None
         self._same_since: Optional[float] = None
@@ -103,40 +194,92 @@ class CameraManager:
             order = [preferred] + [i for i in order if i != preferred]
         return order
 
-    def _probe_plan(self) -> List[Tuple[int, int, str]]:
-        """(index, backend, name) attempts, best-known first (item 10)."""
+    def _probe_plan(self) -> List[dict]:
+        """Every (index, backend, ladder rung) attempt, best-known first (item 10).
+
+        Each camera index is asked for an explicit FOURCC and resolution before
+        the driver's defaults are left alone, because a camera that refuses a
+        plain open often accepts a specific one (Dec 10: the Windows Camera app
+        opened camera 0, OpenCV could not open it on either backend)."""
         backends = self._backends()
-        plan: List[Tuple[int, int, str]] = []
+        plan: List[dict] = []
+        seen = set()
         strict = bool(self.cfg.get("camera_strict")) and isinstance(self.cfg.get("camera_index"), int) \
             and self.cfg.get("camera_index", -1) >= 0
         last = self.cfg.get("last_camera") or {}
         li, lb = last.get("index"), last.get("backend")
         name_of = {b: n for b, n in backends}
+
+        def add(index: int, backend: int, name: str,
+                fourcc: Optional[str] = None, width: Optional[int] = None,
+                height: Optional[int] = None) -> None:
+            key = (index, backend, fourcc, width, height)
+            if key in seen:
+                return
+            seen.add(key)
+            plan.append({"index": index, "backend": backend, "name": name,
+                         "rung": rung_label(fourcc, width, height),
+                         "fourcc": fourcc, "width": width, "height": height})
+
         # A remembered camera is only a hint in auto mode. In strict mode
         # (--camera), never probe a different index before the requested one.
         if (isinstance(li, int) and isinstance(lb, int) and lb in name_of
                 and (not strict or li == self.cfg.get("camera_index"))):
-            plan.append((li, lb, name_of[lb] + " (last working)"))
+            add(li, lb, name_of[lb] + " (last working)",
+                last.get("fourcc"), last.get("width"), last.get("height"))
+        rungs = open_rungs(self.cfg)
         indices = [self.cfg["camera_index"]] if strict else self._indices()
         for index in indices:
             for backend, name in backends:
-                if plan and index == plan[0][0] and backend == plan[0][1]:
-                    continue
-                plan.append((index, backend, name))
+                for _, fourcc, width, height in rungs:
+                    add(index, backend, name, fourcc, width, height)
+            if platform.system() == "Windows" and self.cfg.get("allow_default_backend", True):
+                # Last resort on Windows: let OpenCV pick, after DSHOW and MSMF
+                # have each had the full ladder.
+                for _, fourcc, width, height in rungs:
+                    add(index, cv2.CAP_ANY, "Default backend", fourcc, width, height)
         return plan
 
-    def _configure(self, cap) -> None:
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.cfg["frame_width"])
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.cfg["frame_height"])
-        cap.set(cv2.CAP_PROP_FPS, 30)
-        if self.cfg.get("mjpg", True):
-            # USB cameras at 720p need MJPG or the link starves (item 14)
+    def _apply_rung(self, cap, fourcc: Optional[str] = None,
+                    width: Optional[int] = None, height: Optional[int] = None) -> None:
+        """Ask the driver for exactly what one ladder rung specifies."""
+        if fourcc:
             try:
-                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+            except Exception:
+                pass
+        if width and height:
+            try:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
             except Exception:
                 pass
         try:
+            cap.set(cv2.CAP_PROP_FPS, 30)
+        except Exception:
+            pass
+        try:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # deliver the freshest frame (item 14)
+        except Exception:
+            pass
+
+    def _prefer_app_size(self, cap, rung: dict) -> None:
+        """Run at the app's own resolution when the camera still delivers there.
+
+        The ladder opens at a concrete size to get past stubborn drivers; the
+        preview is lighter at `frame_width` x `frame_height`. If the camera only
+        feeds the size that opened it, put that size back."""
+        want_w = int(self.cfg["frame_width"])
+        want_h = int(self.cfg["frame_height"])
+        if not rung.get("width") or (rung["width"] == want_w and rung["height"] == want_h):
+            return
+        try:
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, want_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, want_h)
+            ok, frame = cap.read()
+            if not (ok and frame is not None and frame.size > 0 and float(np.mean(frame)) > 5.0):
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(rung["width"]))
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(rung["height"]))
         except Exception:
             pass
 
@@ -162,6 +305,140 @@ class CameraManager:
             return classify_attempt(True, True, float(np.mean(last))), last  # black frames
         return classify_attempt(True, False, 0.0), None
 
+    def _sample(self, cap, want: int = 8, budget_sec: float = 0.8) -> List[np.ndarray]:
+        """Read up to `want` frames, giving up after `budget_sec`.
+
+        Reads are paced to the camera's own frame rate. Polled faster than it
+        produces, a driver hands back the same buffered frame again - and a real
+        camera would then look like a still image. The budget only stops the probe
+        from waiting on a camera that has nothing to give."""
+        frames: List[np.ndarray] = []
+        deadline = time.time() + max(0.0, float(budget_sec))
+        interval = 1.0 / 30.0
+        try:
+            fps = float(cap.get(cv2.CAP_PROP_FPS))
+            if 1.0 <= fps <= 240.0:
+                interval = 1.0 / fps
+        except Exception:
+            pass
+        while len(frames) < max(2, int(want)) and time.time() < deadline:
+            try:
+                ok, frame = cap.read()
+            except Exception:
+                break
+            if ok and frame is not None and frame.size > 0:
+                frames.append(frame)
+                if len(frames) < int(want):
+                    time.sleep(interval)
+            else:
+                time.sleep(0.02)
+        return frames
+
+    def _rejects_static(self, cap, index: int, name: str,
+                        say: Callable[[str], None]) -> bool:
+        """True when this camera is showing a still image instead of video.
+
+        Virtual cameras (OBS, phone-link apps, driver placeholders) open fine and
+        deliver valid frames, so the probe used to accept them: the user then sat
+        in front of a frozen "This camera is not available" picture that looked
+        like a working camera. Skipping them lets the scan move on to a real one.
+
+        A genuinely dark camera is left alone: below `static_min_brightness` the
+        low-light path owns the decision, because heavy denoising in a dark room
+        can make real frames look almost identical."""
+        if not self.cfg.get("skip_static_cameras", True):
+            return False
+        frames = self._sample(
+            cap,
+            want=int(self.cfg.get("static_sample_frames", 8)),
+            budget_sec=float(self.cfg.get("static_sample_sec", 0.8)),
+        )
+        if not self.is_static(frames):
+            return False
+        say(f"Camera {index} via {name} shows a still image (virtual camera) - skipping")
+        self.last_error = f"camera {index} via {name}: {STATIC_FRAMES}"
+        self.static_skipped.append((index, name))
+        return True
+
+    def is_static(self, frames: List[np.ndarray]) -> bool:
+        """True when these sampled frames are one still picture, not video.
+
+        A genuinely dark camera is left alone: below `static_min_brightness` the
+        low-light path owns the decision, because heavy denoising in a dark room
+        can make real frames look almost identical."""
+        usable = [f for f in frames if f is not None and f.size > 0]
+        if len(usable) < 3:
+            return False
+        if float(np.mean(usable[-1])) < float(self.cfg.get("static_min_brightness", 20)):
+            return False
+        return frames_are_static(
+            usable,
+            max_diff=float(self.cfg.get("static_max_diff", 0.5)),
+            max_changed=float(self.cfg.get("static_max_changed", 0.005)),
+        )
+
+    # -- attempt bookkeeping ------------------------------------------------
+    def _note(self, attempt: dict, result: str) -> None:
+        """Record what happened to one camera/backend/rung attempt."""
+        self.attempts.append({"index": attempt["index"], "name": attempt["name"],
+                              "rung": attempt["rung"], "result": result})
+
+    def _note_skipped(self, attempts: List[dict]) -> None:
+        """Attempts the time budget never reached."""
+        for attempt in attempts:
+            self._note(attempt, "not tried (probe time budget)")
+
+    @staticmethod
+    def _describe(verdict: str) -> str:
+        return {
+            OPENED_NO_FRAMES: "opened but delivered no frames",
+            BLACK_FRAMES: "only black frames",
+            STATIC_FRAMES: "still image (virtual camera)",
+            NO_DEVICE: "did not open",
+            OK: "opened",
+        }.get(verdict, verdict)
+
+    def attempt_summary(self) -> List[str]:
+        """One short line per camera/backend tried, in probe order.
+
+        The Dec 10 run moved from camera 0 to camera 1 without saying why, which
+        left the user with no way to tell that his real camera had failed. This is
+        the full list, one line per attempt, for the log."""
+        return [f"camera {a['index']} via {a['name']} ({a['rung']}): {a['result']}"
+                for a in self.attempts]
+
+    def index_summary(self) -> List[str]:
+        """One line per camera index: what that camera turned out to be.
+
+        The failure dialog uses this instead of the full attempt list, which has
+        one line per FOURCC/resolution combination and belongs in the log."""
+        order: List[int] = []
+        outcomes: dict = {}
+        for attempt in self.attempts:
+            if attempt["index"] not in outcomes:
+                order.append(attempt["index"])
+                outcomes[attempt["index"]] = []
+            outcomes[attempt["index"]].append(attempt["result"])
+        lines = []
+        for index in order:
+            seen = outcomes[index]
+            if "opened, using it" in seen:
+                best = "using it"
+            elif "still image (virtual camera) - skipped" in seen:
+                best = "only a still image (a virtual camera) - skipped"
+            elif "grayscale/IR - skipped" in seen:
+                best = "grayscale/IR only - skipped"
+            elif "opened but delivered no frames" in seen:
+                best = "opened but delivered no frames"
+            elif "only black frames" in seen:
+                best = "only black frames"
+            elif all(r.startswith("error") for r in seen):
+                best = seen[0]
+            else:
+                best = "did not open on any backend or setting"
+            lines.append(f"camera {index}: {best}")
+        return lines
+
     # -- open / close ---------------------------------------------------------
     def open(self, progress: Optional[Callable[[str], None]] = None) -> bool:
         """Full probe. Prints progress as it goes (item 10)."""
@@ -169,51 +446,106 @@ class CameraManager:
         say = progress or (lambda msg: None)
         attempts = self._probe_plan()
         total = len(attempts)
+        self.attempts = []
+        self.static_skipped = []
+        self.active_rung = {}
+        self.rung_name = ""
         saw_opened_no_frames = False
         saw_black = False
-        for n, (index, backend, name) in enumerate(attempts, start=1):
-            say(f"Trying camera {index} via {name} ({n}/{total})...")
+        saw_static = False
+        budget = float(self.cfg.get("camera_probe_budget_sec", 20.0))
+        started = time.time()
+        seen_indexes = set()
+        rejected: dict = {}   # index -> why the rest of its rungs are pointless
+        for n, attempt in enumerate(attempts, start=1):
+            if time.time() - started > budget:
+                left = total - n + 1
+                say(f"Stopped probing after {budget:.0f}s - {left} combinations not tried")
+                self._note_skipped(attempts[n - 1:])
+                break
+            index, backend, name = attempt["index"], attempt["backend"], attempt["name"]
+            if index in rejected:
+                self._note(attempt, f"not tried ({rejected[index]})")
+                continue
+            first_on_index = index not in seen_indexes
+            seen_indexes.add(index)
+            say(f"Trying camera {index} via {name}, {attempt['rung']} ({n}/{total})...")
             cap = None
             try:
                 cap = cv2.VideoCapture(index, backend)
                 if not cap.isOpened():
                     cap.release()
+                    self._note(attempt, "did not open")
                     continue
-                self._configure(cap)
-                verdict, frame = self._validate(cap)
+                self._apply_rung(cap, attempt["fourcc"], attempt["width"], attempt["height"])
+                # A camera that opens and then delivers nothing gets the short
+                # budget on later rungs: one silent camera must not stall the
+                # whole scan for tens of seconds.
+                verdict, frame = self._validate(cap, budget_sec=2.5 if first_on_index else 1.0)
+                if verdict == OK and frame is not None and self._rejects_static(
+                        cap, index, f"{name}, {attempt['rung']}", say):
+                    cap.release()
+                    self._note(attempt, "still image (virtual camera) - skipped")
+                    # Another format will not turn a still image into video.
+                    rejected[index] = "camera rejected as a still image"
+                    saw_static = True
+                    continue
                 if verdict == OK and frame is not None and self.cfg.get("skip_grayscale_cameras", True) \
                         and looks_grayscale(frame):
                     # IR / virtual cameras open fine but are useless for hand tracking (item 12)
                     say(f"Camera {index} via {name} looks grayscale/IR - skipping")
                     cap.release()
+                    self._note(attempt, "grayscale/IR - skipped")
+                    rejected[index] = "camera rejected as grayscale/IR"
                     saw_black = True
                     continue
                 if verdict == OK:
+                    self._prefer_app_size(cap, attempt)
                     self.cap = cap
                     self.active_index = index
                     self.active_backend = backend
                     self.backend_name = name.replace(" (last working)", "")
+                    self.active_rung = attempt
+                    self.rung_name = attempt["rung"]
                     self._fail_frames = 0
                     self._reconnect_delay = 1.0
                     self.last_error = ""
                     self.failure_kind = ""
                     self._last_sig = None
                     self._same_since = None
-                    self.cfg["last_camera"] = {"index": index, "backend": backend}
+                    # Remember the exact combination, so the next launch opens
+                    # the same way instead of walking the ladder again.
+                    self.cfg["last_camera"] = {
+                        "index": index, "backend": backend,
+                        "fourcc": attempt["fourcc"],
+                        "width": attempt["width"], "height": attempt["height"],
+                    }
+                    self._note(attempt, "opened, using it")
                     return True
                 saw_opened_no_frames = saw_opened_no_frames or verdict == OPENED_NO_FRAMES
                 saw_black = saw_black or verdict == BLACK_FRAMES
-                self.last_error = f"camera {index} via {name}: {verdict}"
+                self.last_error = f"camera {index} via {name} ({attempt['rung']}): {verdict}"
+                self._note(attempt, self._describe(verdict))
                 cap.release()
             except Exception as exc:
                 self.last_error = str(exc)
+                self._note(attempt, f"error: {exc}")
                 if cap is not None:
                     try:
                         cap.release()
                     except Exception:
                         pass
-        # Classify the overall failure so run() can say something useful (item 11)
-        self.failure_kind = OPENED_NO_FRAMES if saw_opened_no_frames else (BLACK_FRAMES if saw_black else NO_DEVICE)
+        # Classify the overall failure so run() can say something useful (item 11).
+        # A still-image camera is named first: it is the one case that used to look
+        # like success, so it is the case the user most needs explained.
+        if saw_static:
+            self.failure_kind = STATIC_FRAMES
+        elif saw_opened_no_frames:
+            self.failure_kind = OPENED_NO_FRAMES
+        elif saw_black:
+            self.failure_kind = BLACK_FRAMES
+        else:
+            self.failure_kind = NO_DEVICE
         self.last_error = self.last_error or "No working camera found"
         return False
 
@@ -228,7 +560,9 @@ class CameraManager:
             if not cap.isOpened():
                 cap.release()
                 return False
-            self._configure(cap)
+            self._apply_rung(cap, self.active_rung.get("fourcc"),
+                             self.active_rung.get("width"),
+                             self.active_rung.get("height"))
             verdict, _ = self._validate(cap, budget_sec=0.8, need=2)
             if verdict == OK:
                 old = self.cap
@@ -339,30 +673,77 @@ class CameraManager:
 # Camera listing / diagnostics (for the "the camera does not work" moments)
 # --------------------------------------------------------------------------
 def list_cameras(cfg: dict) -> int:
-    """--list-cameras: show what each index/backend pair gives (item 12)."""
+    """--list-cameras: show every camera this PC offers, with its resolution.
+
+    So the user can pick one deliberately with `--camera N` instead of letting
+    the automatic scan choose for him (Dec 10 review: the scan picked a virtual
+    camera that only had a still image to give)."""
     if cv2 is None:
         print("OpenCV is not installed. Run:  pip install -r requirements.txt")
         return 1
     probe = CameraManager({**cfg, "skip_grayscale_cameras": False})
+    want = int(cfg.get("static_sample_frames", 8))
+    budget = float(cfg.get("static_sample_sec", 0.8))
+    print("Cameras found on this PC:")
+    print(f"  {'index':<7}{'backend':<19}{'size':<12}kind")
+    usable: List[int] = []
+    silent: List[int] = []
     for index in probe._indices():
+        answered = False
         for backend, name in probe._backends():
             cap = None
             try:
                 cap = cv2.VideoCapture(index, backend)
                 if not cap.isOpened():
                     continue
-                ok, frame = cap.read()
-                if ok and frame is not None and frame.size > 0:
-                    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                    kind = "grayscale/IR?" if looks_grayscale(frame) else "color"
-                    print(f"camera {index} via {name:<16} : {w}x{h} {kind}  ->  --camera {index}")
+                answered = True
+                # Walk the same FOURCC/size ladder the app uses, so a camera that
+                # only opens one specific way is listed as usable here too.
+                frames: List[np.ndarray] = []
+                for label, fourcc, width, height in open_rungs(cfg):
+                    probe._apply_rung(cap, fourcc, width, height)
+                    frames = probe._sample(cap, want=want, budget_sec=budget)
+                    if frames:
+                        break
+                if not frames:
+                    print(f"  {index:<7}{name:<19}{'-':<12}opens but delivers no frames")
+                    break
+                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                size = f"{w}x{h}"
+                if probe.is_static(frames):
+                    print(f"  {index:<7}{name:<19}{size:<12}still image (virtual camera) - no video")
+                elif looks_grayscale(frames[-1]):
+                    print(f"  {index:<7}{name:<19}{size:<12}grayscale/IR - skipped by the app")
+                else:
+                    print(f"  {index:<7}{name:<19}{size:<12}color - usable")
+                    usable.append(index)
+                break  # one row per camera index is enough to choose from
             except Exception:
                 pass
             finally:
                 if cap is not None:
-                    cap.release()
-    return 0
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+        if not answered:
+            silent.append(index)
+    print()
+    if silent:
+        # Answers the question a user actually asks: "where is my laptop camera?"
+        print("No camera answered at index: " + ", ".join(str(i) for i in silent))
+    if usable:
+        best = usable[0]
+        print(f"Start Eidak on one of them:   Eidak.exe --camera {best}")
+        print("Without --camera the app picks the first usable camera itself.")
+        return 0
+    print("No usable camera found. Check that:")
+    print("  - no other app (Zoom/Teams/Camera) is using the webcam")
+    print("  - " + PRIVACY_HINT)
+    print("  - the USB camera is plugged in firmly")
+    print("  - a virtual camera (OBS, phone link) is not the only one that opens")
+    return 1
 
 
 def diagnose_cameras(cfg: dict) -> int:
@@ -389,9 +770,27 @@ def diagnose_cameras(cfg: dict) -> int:
                     out(f"camera {index} via {name:<16} : not available ({NO_DEVICE})")
                     continue
                 verdict, frame = manager._validate(cap)
+                if verdict != OK:
+                    # Retry on the FOURCC/size ladder before calling it broken: a
+                    # camera that refuses a plain open often accepts one of these.
+                    for label, fourcc, width, height in open_rungs(cfg):
+                        manager._apply_rung(cap, fourcc, width, height)
+                        verdict, frame = manager._validate(cap)
+                        if verdict == OK:
+                            out(f"camera {index} via {name:<16} : opened with {label}")
+                            break
                 if verdict == OK:
                     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
                     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                    still = manager.is_static(manager._sample(
+                        cap,
+                        want=int(cfg.get("static_sample_frames", 8)),
+                        budget_sec=float(cfg.get("static_sample_sec", 0.8)),
+                    ))
+                    if still:
+                        out(f"camera {index} via {name:<16} : still image, virtual camera "
+                            f"({w}x{h}) - skipped by app, use --camera to pick another")
+                        continue
                     is_gray = frame is not None and looks_grayscale(frame)
                     if is_gray and cfg.get("skip_grayscale_cameras", True):
                         out(f"camera {index} via {name:<16} : grayscale/IR ({w}x{h}) - skipped by app")

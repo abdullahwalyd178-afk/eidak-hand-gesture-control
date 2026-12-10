@@ -102,7 +102,7 @@ AR_BODY = """
 <li><b>ØªØ­Ø°ÙØ± Ø§ÙØ¥Ø¶Ø§Ø¡Ø©:</b> ÙÙ Ø§ÙØ£ÙØ¶Ø© Ø¶ÙÙØ© ÙØ§ÙØªØªØ¨Ø¹ ÙÙØ¨ÙØ¸Ø ÙØªØ´ÙÙ ØªÙØ¨ÙÙ Ø¹ÙÙ Ø§ÙØ´Ø§Ø´Ø©.</li>
 </ul>
 <div class="warn">ÙÙ Ø§ÙÙØ§ÙÙØ±Ø§ Ø±Ø§ÙØ¶Ø© Ø®Ø§ÙØµ: Ø§ØªØ£ÙØ¯ Ø¥Ù ÙÙÙØ´ Ø¨Ø±ÙØ§ÙØ¬ ØªØ§ÙÙ ÙØ§ÙÙÙØ§ (Ø²ÙÙÙ / ØªÙÙØ² / ØªØ·Ø¨ÙÙ Ø§ÙÙØ§ÙÙØ±Ø§)Ø ÙÙÙ Ø¥Ø¹Ø¯Ø§Ø¯Ø§Øª ÙÙÙØ¯ÙØ²: <span class="k">Settings â Privacy â Camera</span> ÙÙØ¹ÙÙ Ø§ÙØ³ÙØ§Ø­ ÙØªØ·Ø¨ÙÙØ§Øª Ø³Ø·Ø­ Ø§ÙÙÙØªØ¨.</div>
-<div class="tip">ÙÙ Ø¹ÙØ¯Ù Ø£ÙØªØ± ÙÙ ÙØ§ÙÙØ±Ø§ ÙØ¹Ø§ÙØ² ØªØ­Ø¯Ø¯ ÙØ§Ø­Ø¯Ø©: Ø¹Ø¯ÙÙ <span class="k">camera_index</span> ÙÙ ÙÙÙ <span class="k">config.json</span> Ø§ÙÙÙ Ø¨ÙØªØ¹ÙÙ Ø¨Ø¹Ø¯ Ø£ÙÙ ØªØ´ØºÙÙØ©Ø Ø£Ù Ø´ØºÙÙ: <span class="k">python hand_gesture_control.py --camera 1</span></div>
+<div class="tip">ÙÙ Ø¹ÙØ¯Ù Ø£ÙØªØ± ÙÙ ÙØ§ÙÙØ±Ø§ ÙØ¹Ø§ÙØ² ØªØ­Ø¯Ø¯ ÙØ§Ø­Ø¯Ø©: Ø¹Ø¯ÙÙ <span class="k">camera_index</span> ÙÙ ÙÙÙ <span class="k">config.json</span> Ø§ÙÙÙ Ø¨ÙØªØ¹ÙÙ Ø¨Ø¹Ø¯ Ø£ÙÙ ØªØ´ØºÙÙØ©Ø Ø£Ù Ø´ØºÙÙ: <span class="k">Eidak.exe --camera 1</span></div>
 
 <h2>Ù¦ â Ø§ÙØ¥Ø¹Ø¯Ø§Ø¯Ø§Øª (config.json)</h2>
 <p>Ø¨Ø¹Ø¯ Ø£ÙÙ ØªØ´ØºÙÙØ© ÙØªÙØ§ÙÙ ÙÙÙ <span class="k">config.json</span> Ø¬ÙØ¨ Ø§ÙØ£Ø¯Ø§Ø©Ø ÙÙÙ ÙÙ Ø§ÙØ¥Ø¹Ø¯Ø§Ø¯Ø§Øª: Ø±ÙÙ Ø§ÙÙØ§ÙÙØ±Ø§Ø Ø§ÙØ­Ø³Ø§Ø³ÙØ© <span class="k">sensitivity</span>Ø ÙØ¹ÙÙØ© Ø§ÙØ­Ø±ÙØ© <span class="k">smoothing</span>Ø Ø³Ø±Ø¹Ø© Ø§ÙØ³ÙØ±ÙÙØ ÙØ¹ØªØ¨Ø§Øª Ø§ÙØ¥Ø´Ø§Ø±Ø§Øª. Ø¹Ø¯ÙÙ Ø£Ù ÙÙÙØ© ÙØ§Ø­ÙØ¸Ø ÙØ´ØºÙÙ Ø§ÙØ£Ø¯Ø§Ø© ÙÙ ØªØ§ÙÙ.</p>
@@ -173,7 +173,7 @@ EN_BODY = """
 <li><b>Low-light warning</b> on screen when the room is too dark for reliable tracking.</li>
 </ul>
 <div class="warn">If the camera refuses to open: make sure no other app is using it (Zoom / Teams / Camera), and in Windows: <span class="k">Settings â Privacy â Camera</span>, allow desktop apps.</div>
-<div class="tip">Multiple cameras? Set <span class="k">camera_index</span> in <span class="k">config.json</span> (created after the first run) or launch with <span class="k">python hand_gesture_control.py --camera 1</span>.</div>
+<div class="tip">Multiple cameras? Set <span class="k">camera_index</span> in <span class="k">config.json</span> (created after the first run) or launch with <span class="k">Eidak.exe --camera 1</span>.</div>
 
 <h2>6 â Settings (config.json)</h2>
 <p>After the first run, <span class="k">config.json</span> sits next to the app: camera index, <span class="k">sensitivity</span>, <span class="k">smoothing</span>, scroll speed and gesture thresholds. Edit, save, relaunch.</p>
