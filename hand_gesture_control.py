@@ -87,7 +87,10 @@ from gestures import (
     NullSink,
     Dispatcher,
     POINTER_PRESETS,
+    SWIPE_PRESETS,
     apply_pointer_preset,
+    apply_swipe_preset,
+    set_event_logger,
 )
 
 
@@ -140,12 +143,22 @@ DEFAULT_CONFIG = {
     "double_click_window_sec": 0.40,
     "drag_hold_sec": 0.30,
     "scroll_gain": 900,
-    "swipe_window_sec": 0.30,
-    "swipe_min_travel": 0.22,      # normalized frame units
+    # Swipe tuning. A slow deliberate swipe used to fail with no feedback, so the
+    # defaults are the `normal` preset: 18% of the frame inside 0.40 s.
+    "swipe_preset": "normal",      # slow | normal | fast | custom
+    "swipe_window_sec": 0.40,      # the movement must happen inside this window
+    "swipe_min_travel": 0.18,      # normalized frame units
+    "swipe_axis_ratio": 0.70,      # the other axis must stay under this share of it
+    "swipe_span_ratio": 0.60,      # share of the window that must be observed first
     "hold_trigger_sec": 0.50,      # palm / fingers holds
     "fist_hold_sec": 1.00,            # hold time for ONE fist
     "fist_confirm_window_sec": 3.0,  # close needs a SECOND fist within this window
     "gesture_cooldown_sec": 0.80,
+    # MOVE needs the point pose to be recognised and held, and a gesture locks
+    # the others out briefly so a pose change cannot fire two things at once.
+    "pointer_min_index_reach": 1.45,  # index tip must be this far from the wrist (x hand size)
+    "pointer_confirm_frames": 3,      # ...for this many frames before the cursor moves
+    "gesture_lockout_sec": 0.25,      # silence after any gesture fires
     "pinch_ratio": 0.35,           # pinch distance / hand size
     "camera_reconnect_max_sec": 20,
     "start_mode": "mouse",         # mouse | media
@@ -310,6 +323,11 @@ _CONFIG_RANGES = {
     "pointer_deadzone": (0.0, 0.2),
     "pointer_gain_center": (0.2, 3.0),
     "pointer_gain_edge": (0.2, 3.0),
+    "pointer_min_index_reach": (1.0, 3.0),
+    "pointer_confirm_frames": (1, 30),
+    "gesture_lockout_sec": (0.0, 2.0),
+    "swipe_axis_ratio": (0.1, 1.0),
+    "swipe_span_ratio": (0.1, 1.0),
     "sensitivity": (0.1, 10.0),
     "control_margin": (0.0, 0.49),
     "click_debounce_sec": (0.0, 2.0),
@@ -354,6 +372,7 @@ _CONFIG_INT_KEYS = {
 _CONFIG_CHOICES = {
     "start_mode": ("mouse", "media"),
     "pointer_preset": ("precise", "normal", "fast", "custom"),
+    "swipe_preset": ("slow", "normal", "fast", "custom"),
 }
 
 
@@ -414,6 +433,7 @@ def load_config() -> dict:
                 # A saved pointer preset sets the base; a hand-tuned value in
                 # the same file still wins over it.
                 cfg = apply_pointer_preset(cfg, user_cfg.get("pointer_preset"))
+                cfg = apply_swipe_preset(cfg, user_cfg.get("swipe_preset"))
                 cfg.update(user_cfg)
     except Exception as exc:  # corrupt config should never kill the app
         print(f"[config] could not read config.json ({exc}); using defaults")
@@ -436,7 +456,8 @@ def save_config(cfg: dict) -> None:
 # HUD drawing
 # --------------------------------------------------------------------------
 def draw_hud(frame, mode: str, paused: bool, gesture: str, fps: float, status: str,
-             low_light: bool, hand_found: bool, active_window: str = "") -> None:
+             low_light: bool, hand_found: bool, active_window: str = "",
+             pose: str = "") -> None:
     h, w = frame.shape[:2]
     overlay = frame.copy()
     cv2.rectangle(overlay, (0, 0), (w, 92), (20, 20, 20), -1)
@@ -457,6 +478,12 @@ def draw_hud(frame, mode: str, paused: bool, gesture: str, fps: float, status: s
     elif gesture:
         cv2.putText(frame, gesture, (w // 2 - 80, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
                     (0, 255, 255), 2)
+
+    if pose:
+        # What the app thinks the hand is doing, so a gesture that does not fire
+        # can be told apart from one that is not recognised at all.
+        cv2.putText(frame, "HAND: " + pose, (w - 330, 66),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
 
     line = status
     if not line:
@@ -668,6 +695,22 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
               float(cfg.get("pointer_gain_center", 1.0)),
               float(cfg.get("pointer_gain_edge", 1.0))))
 
+    log.info("swipe: preset=%s travel=%.2f window=%.2fs axis=%.2f span=%.2f "
+             "lockout=%.2fs",
+             cfg.get("swipe_preset", "custom"), float(cfg["swipe_min_travel"]),
+             float(cfg["swipe_window_sec"]), float(cfg.get("swipe_axis_ratio", 0.7)),
+             float(cfg.get("swipe_span_ratio", 0.6)),
+             float(cfg.get("gesture_lockout_sec", 0.25)))
+    print("Swipe: %s - %d%% of the frame in %.2fs" % (
+        cfg.get("swipe_preset", "custom"),
+        round(100 * float(cfg["swipe_min_travel"])), float(cfg["swipe_window_sec"])))
+
+    def _log_gesture(kind, fields):
+        log.info("gesture %s %s", kind,
+                 " ".join("%s=%s" % (k, v) for k, v in fields.items()))
+
+    set_event_logger(_log_gesture)
+
     camera = CameraManager(cfg)
     print("Looking for a working camera...")
     if not camera.open(progress=lambda msg: print("  " + msg)):
@@ -871,7 +914,8 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
 
             draw_hud(frame, dispatcher.mode, dispatcher.paused, pipeline.last_gesture,
                      fps, dispatcher.notice or status, camera.low_light, state.found,
-                     active_window=dispatcher.active_window)
+                     active_window=dispatcher.active_window,
+                     pose=pipeline.engine.pose_label)
             cv2.imshow(window, frame)
 
             key = cv2.waitKey(1 if not idle else 10) & 0xFF
@@ -1001,6 +1045,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="cursor smoothing 0.0 - 0.95 (higher = steadier, laggier)")
     parser.add_argument("--deadzone", type=float,
                         help="ignore hand jitter smaller than this, 0.0 - 0.2")
+    parser.add_argument("--swipe-preset", choices=sorted(SWIPE_PRESETS),
+                        help="swipe sensitivity preset (slow, normal, fast)")
     parser.add_argument("--diagnose", action="store_true", help="camera diagnostics and exit")
     parser.add_argument("--selftest", action="store_true",
                         help="load MediaPipe and process a frame, then exit (used by CI)")
@@ -1057,6 +1103,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             parser.error("--deadzone must be between 0.0 and 0.2")
         persist_skip["pointer_deadzone"] = cfg["pointer_deadzone"]
         cfg["pointer_deadzone"] = args.deadzone
+    if args.swipe_preset:
+        for _key in SWIPE_PRESETS[args.swipe_preset]:
+            persist_skip[_key] = cfg[_key]
+        persist_skip["swipe_preset"] = cfg["swipe_preset"]
+        cfg = apply_swipe_preset(cfg, args.swipe_preset)
+        cfg["swipe_preset"] = args.swipe_preset
 
     if args.list_cameras:
         return list_cameras(cfg)

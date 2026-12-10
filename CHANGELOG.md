@@ -35,6 +35,18 @@ camera would not open in Eidak while the Windows Camera app opened it fine.
   zone, so a pointer sitting there at startup is not treated as a gesture.
 
 ### Added
+- **Swipes are tunable, and every gesture decision is logged.** Swipe thresholds
+  (`swipe_min_travel`, `swipe_window_sec`, `swipe_axis_ratio`,
+  `swipe_span_ratio`) are config, with `slow` / `normal` / `fast` presets on
+  `--swipe-preset`; the defaults are gentler than before (18% of the frame
+  inside 0.40 s, was 22% inside 0.30 s). Every recognised gesture, and every
+  swipe that was rejected with its travel and reason, is written to `eidak.log`
+  at INFO.
+- **The cursor only moves on a deliberate point.** MOVE now needs the index
+  clearly extended (`pointer_min_index_reach`) and held for
+  `pointer_confirm_frames` frames; an ambiguous or unrecognised pose moves
+  nothing. A `gesture_lockout_sec` pause after any gesture keeps one pose from
+  bleeding into the next, and the HUD shows what pose the app thinks it sees.
 - **Pointer response is tunable, with presets.** `sensitivity`, `smoothing` and a
   new `pointer_deadzone` (hand jitter below it moves nothing) control the cursor,
   and `pointer_gain_center` / `pointer_gain_edge` shape it so the middle of the

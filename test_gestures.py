@@ -21,6 +21,7 @@ from hand_gesture_control import (
     classify_hand,
     DEFAULT_CONFIG,
 )
+from gestures import apply_swipe_preset
 
 WRIST = 0
 THUMB_CMC, THUMB_MCP, THUMB_IP, THUMB_TIP = 1, 2, 3, 4
@@ -181,7 +182,7 @@ def test_dispatcher_mouse():
     eng = GestureEngine(cfg())
     idle = make_landmarks(up=("index",))
     pinch = make_landmarks(pinch_index=True)
-    disp.handle(feed(eng, idle, 100.0, frames=2), classify_hand(idle))
+    disp.handle(feed(eng, idle, 100.0, frames=4), classify_hand(idle))
     disp.handle(feed(eng, pinch, 100.2, frames=1), classify_hand(pinch))
     disp.handle(feed(eng, idle, 100.3, frames=1), classify_hand(idle))
     got = [c[0] for c in sink.calls]
@@ -1136,6 +1137,67 @@ def test_pointer_presets():
     slow, mid, fast = travel("precise"), travel("normal"), travel("fast")
     assert slow < mid < fast, (slow, mid, fast)
     print("ok presets: precise travels least, fast travels most")
+
+
+def test_pointer_needs_a_held_point_pose():
+    """The cursor used to move on a single frame of "one finger up". It now needs
+    the point pose recognised and held, and nothing else may move it."""
+    eng = GestureEngine(cfg())
+    point = make_landmarks(up=("index",))
+    assert "MOVE" not in names(feed(eng, point, 100.0, frames=2)), "two frames is not enough"
+
+    eng = GestureEngine(cfg())
+    ev = feed(eng, point, 100.0, frames=4)
+    assert "MOVE" in names(ev), names(ev)
+
+    for pose in (make_landmarks(up=("index", "middle")),
+                 make_landmarks(up=("index", "middle", "ring", "pinky")),
+                 make_landmarks()):
+        eng = GestureEngine(cfg())
+        ev = feed(eng, pose, 100.0, frames=10)
+        assert "MOVE" not in names(ev), names(ev)
+    print("ok the point pose must be held before the cursor moves")
+
+
+def test_a_half_curled_index_is_not_a_point():
+    """A finger the curl test accepts but that is not really out must not move
+    the cursor: that is what made it move with almost any hand."""
+    eng = GestureEngine(cfg(pointer_min_index_reach=3.0))
+    ev = feed(eng, make_landmarks(up=("index",)), 100.0, frames=10)
+    assert "MOVE" not in names(ev), names(ev)
+    print("ok a half-curled index does not move the cursor")
+
+
+def test_swipe_preset_changes_what_counts_as_a_swipe():
+    """The same unhurried swipe must pass the slow preset and fail the fast one."""
+    def swipe(preset):
+        eng = GestureEngine(apply_swipe_preset(cfg(), preset))
+        palm = make_landmarks(up=("index", "middle", "ring", "pinky"),
+                              thumb_extended=True)
+        # 10 frames over 0.5 s, 2% of the frame each = 0.18 total: deliberate,
+        # not a flick.
+        return names(feed(eng, palm, 100.0, frames=10, dt=0.05,
+                          shift_per_frame=(0.02, 0.0)))
+
+    assert "SWIPE_RIGHT" in swipe("slow"), swipe("slow")
+    assert "SWIPE_RIGHT" not in swipe("fast"), swipe("fast")
+    print("ok swipe presets change the threshold")
+
+
+def test_pose_label_says_what_the_app_sees():
+    eng = GestureEngine(cfg())
+    feed(eng, make_landmarks(up=("index",)), 100.0, frames=4)
+    assert eng.pose_label == "POINT (MOVES CURSOR)", eng.pose_label
+
+    eng = GestureEngine(cfg())
+    feed(eng, make_landmarks(), 100.0, frames=3)
+    assert eng.pose_label == "FIST", eng.pose_label
+
+    eng = GestureEngine(cfg())
+    palm = make_landmarks(up=("index", "middle", "ring", "pinky"), thumb_extended=True)
+    feed(eng, palm, 100.0, frames=3)
+    assert eng.pose_label == "OPEN PALM", eng.pose_label
+    print("ok the pose label names the pose")
 
 
 def main():
