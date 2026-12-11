@@ -45,6 +45,9 @@ jobs:
       - name: Run config tests (headless)
         run: python test_config.py
 
+      - name: Run recorded-gesture tests (headless)
+        run: python test_custom_gestures.py
+
   package-windows:
     name: Build Windows executable
     needs: tests

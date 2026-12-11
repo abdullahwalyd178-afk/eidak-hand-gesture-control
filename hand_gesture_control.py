@@ -68,6 +68,7 @@ from camera import (
     STATIC_FRAMES,
     PRIVACY_HINT,
 )
+import custom_gestures
 from gestures import (
     WRIST,
     THUMB_CMC, THUMB_MCP, THUMB_IP, THUMB_TIP,
@@ -170,6 +171,8 @@ DEFAULT_CONFIG = {
     # the others out briefly so a pose change cannot fire two things at once.
     "pointer_min_index_reach": 1.45,  # index tip must be this far from the wrist (x hand size)
     "pointer_confirm_frames": 3,      # ...for this many frames before the cursor moves
+    # Recorded gestures: how many frames a matching template must persist.
+    "custom_confirm_frames": 3,
     "gesture_lockout_sec": 0.25,      # silence after any gesture fires
     "pinch_ratio": 0.35,           # pinch distance / hand size
     "camera_reconnect_max_sec": 20,
@@ -202,6 +205,9 @@ def _app_dir() -> str:
 
 
 CONFIG_PATH = os.path.join(_app_dir(), "config.json")
+# Recorded ("custom") gestures live beside config.json, in their own file so a
+# config reset never throws away a pose the user taught the app.
+CUSTOM_PATH = os.path.join(_app_dir(), "custom_gestures.json")
 
 # The preview window's title. Also how a second launch finds the running window
 # to bring it back to the front.
@@ -338,6 +344,7 @@ _CONFIG_RANGES = {
     "mapping_inset": (0.0, 0.45),
     "pointer_min_index_reach": (1.0, 3.0),
     "pointer_confirm_frames": (1, 30),
+    "custom_confirm_frames": (1, 30),
     "gesture_lockout_sec": (0.0, 2.0),
     "swipe_axis_ratio": (0.1, 1.0),
     "swipe_span_ratio": (0.1, 1.0),
@@ -800,7 +807,12 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
     hands = None
     try:
         sink = PyAutoSink()
-        pipeline = GesturePipeline(cfg)
+        recorded = custom_gestures.load(CUSTOM_PATH)
+        if recorded:
+            log.info("recorded gestures: %s",
+                     ", ".join("%s -> %s" % (g["name"], g["action"]) for g in recorded))
+            print("Recorded gestures: %d" % len(recorded))
+        pipeline = GesturePipeline(cfg, recorded)
         dispatcher = Dispatcher(sink, cfg)
         with _quiet_native_stderr():
             hands = mp.solutions.hands.Hands(
@@ -849,8 +861,32 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
     else:
         quit_flag = {"quit": False}
 
+    def _capture_landmarks():
+        """One frame -> hand landmarks, for recording a pose in the settings window."""
+        try:
+            ok, frame, _status = camera.read()
+            if not ok or frame is None:
+                return None
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            rgb.flags.writeable = False
+            results = hands.process(rgb)
+            if not results.multi_hand_landmarks:
+                return None
+            return [(p.x, p.y, p.z) for p in results.multi_hand_landmarks[0].landmark]
+        except Exception:
+            log.exception("could not read a frame while recording a gesture")
+            return None
+
+    def _save_custom(items) -> None:
+        nonlocal recorded
+        custom_gestures.save(CUSTOM_PATH, items)
+        recorded = list(items)
+        pipeline.set_custom(recorded)
+        log.info("recorded gestures saved: %s",
+                 ", ".join("%s -> %s" % (g["name"], g["action"]) for g in recorded) or "none")
+
     def _open_settings() -> None:
-        nonlocal pipeline, camera, idle_since, idle_frame, prev_t
+        nonlocal pipeline, camera, idle_since, idle_frame, prev_t, recorded
 
         def save(edits):
             nonlocal camera
@@ -868,7 +904,10 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
             saved = show_settings(dict(cfg), DEFAULT_CONFIG, set(persist_skip or {}),
                                   _CONFIG_RANGES, active_camera,
                                   lambda cancelled: detect_settings_cameras(scan_cfg, active_index, cancelled),
-                                  save, lambda: quit_flag["quit"])
+                                  save, lambda: quit_flag["quit"],
+                                  capture=_capture_landmarks,
+                                  custom_gestures=recorded,
+                                  save_custom=_save_custom)
             if saved:
                 dispatcher.notice = "Settings saved"
         except Exception as exc:
@@ -876,7 +915,7 @@ def run(cfg: dict, persist_skip: Optional[dict] = None) -> int:
             dispatcher.notice = "Settings unavailable - see eidak.log"
             print(f"Settings could not open: {exc}")
         finally:
-            pipeline = GesturePipeline(cfg)
+            pipeline = GesturePipeline(cfg, recorded)
             idle_since = None
             idle_frame = 0
             prev_t = time.time()

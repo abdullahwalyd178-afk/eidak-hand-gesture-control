@@ -10,7 +10,9 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass, field, replace
-from typing import Deque, Dict, List, Optional, Tuple
+from typing import Deque, Dict, List, Optional, Sequence, Tuple
+
+from custom_gestures import best_match, landmark_vector
 
 import os
 
@@ -303,10 +305,14 @@ class HandStabilizer:
 class GesturePipeline:
     """landmarks -> classify -> stabilize -> gesture events (one call per frame)."""
 
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, custom: Optional[Sequence[dict]] = None):
         self.cfg = cfg
         self.stabilizer = HandStabilizer(cfg)
-        self.engine = GestureEngine(cfg)
+        self.engine = GestureEngine(cfg, custom)
+
+    def set_custom(self, custom: Optional[Sequence[dict]]) -> None:
+        """Swap in a new set of recorded gestures (after the settings window)."""
+        self.engine.custom_gestures = list(custom or [])
 
     @property
     def last_gesture(self) -> str:
@@ -332,8 +338,14 @@ class GestureEvent:
 class GestureEngine:
     """Temporal layer: clicks, double clicks, drags, holds and swipes."""
 
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, custom: Optional[Sequence[dict]] = None):
         self.cfg = cfg
+        # Recorded gestures: templates the user held in front of the camera.
+        self.custom_gestures: List[dict] = list(custom or [])
+        self._custom_run = 0
+        self._custom_latched = False
+        self._custom_active = False   # a recorded template matched this frame
+        self.custom_name = ""
         self._centroid_hist: Deque[Tuple[float, float, float]] = deque(maxlen=40)
         self._pinch_index_down = False
         self._pinch_middle_down = False
@@ -398,6 +410,9 @@ class GestureEngine:
         self._hold_start.clear()
         self._fired_holds.clear()
         self._pointer_run = 0
+        self._custom_run = 0
+        self._custom_latched = False
+        self._custom_active = False
         self.pose_label = ""
         return events
 
@@ -415,6 +430,14 @@ class GestureEngine:
         cx, cy, _ = state.centroid
         self._centroid_hist.append((now, cx, cy))
         up = state.count_up()
+
+        # A recorded gesture wins over every built-in pose, so a template the
+        # user taught can never fight with MOVE or a hold.
+        recorded = self._match_custom(state, now)
+        if self._custom_active:
+            # While a recorded pose matches, it owns the hand: no built-in pose
+            # may fire and the cursor must not move.
+            return [recorded] if recorded is not None else []
 
         # --- pinches: click / double-click / drag -------------------------
         pinch_now = state.pinch_index
@@ -565,6 +588,30 @@ class GestureEngine:
             _log_event("gesture", gesture=ev.name, value=round(ev.value, 3),
                        pose=self.pose_label, fingers=up)
         return events
+
+    def _match_custom(self, state: HandState, now: float) -> Optional[GestureEvent]:
+        """Fire once per pose while a recorded template matches."""
+        if not self.custom_gestures:
+            return None
+        vector = landmark_vector(state.landmarks or [])
+        best, gap = best_match(vector, self.custom_gestures)
+        if best is None:
+            self._custom_run = 0
+            self._custom_latched = False
+            self._custom_active = False
+            return None
+        self._custom_active = True
+        self._custom_run += 1
+        self.custom_name = str(best.get("name", ""))
+        self.pose_label = "RECORDED: " + self.custom_name
+        _log_event("recorded_pose", name=self.custom_name,
+                   action=str(best.get("action", "")), gap=round(gap, 3))
+        need = max(1, int(self.cfg.get("custom_confirm_frames", 3)))
+        if self._custom_latched or self._custom_run < need:
+            return None
+        self._custom_latched = True
+        self._mark("custom", now)
+        return GestureEvent("CUSTOM:" + str(best.get("action", "")))
 
     def _describe_pose(self, state: HandState, up: int, only_index: bool,
                        index_middle: bool, pinch_now: bool, palm: bool,
@@ -908,6 +955,10 @@ class Dispatcher:
             self._fist_armed_until = 0.0
             self.notice = ""
         for ev in events:
+            if ev.name.startswith("CUSTOM:"):
+                # A recorded gesture does exactly what it was assigned, in either mode.
+                self.perform_recorded(ev.name.split(":", 1)[1])
+                continue
             # Safety events are honoured in EVERY mode and while paused.
             if ev.name == "DRAG_END":
                 self._end_drag()
@@ -915,6 +966,31 @@ class Dispatcher:
                 self._handle_mouse(ev, state)
             else:
                 self._handle_media(ev, state)
+
+    def perform_recorded(self, action: str) -> bool:
+        """Run the action a recorded gesture was assigned. True if it was known."""
+        actions = {
+            "left_click": lambda: self.sink.left_click(),
+            "right_click": lambda: self.sink.right_click(),
+            "double_click": lambda: self.sink.double_click(),
+            "scroll_up": lambda: self.sink.scroll(3),
+            "scroll_down": lambda: self.sink.scroll(-3),
+            "play_pause": lambda: self.sink.press("space"),
+            "seek_forward": lambda: self.sink.press("right"),
+            "seek_back": lambda: self.sink.press("left"),
+            "volume_up": lambda: self.sink.press("volumeup"),
+            "volume_down": lambda: self.sink.press("volumedown"),
+            "fullscreen": lambda: self.sink.press("f"),
+            "mute": lambda: self.sink.press("volumemute"),
+            "pause_app": lambda: setattr(self, "paused", not self._paused),
+        }
+        run = actions.get(str(action))
+        if run is None:
+            _log_event("recorded_action_unknown", action=str(action))
+            return False
+        run()
+        _log_event("recorded_action", action=str(action), pose=self.pose_label)
+        return True
 
     def _handle_mouse(self, ev: GestureEvent, state: HandState) -> None:
         if ev.name == "PALM":

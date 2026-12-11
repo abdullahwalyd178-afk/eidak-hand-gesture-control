@@ -1,9 +1,11 @@
 """Eidak's optional desktop settings dialog. Tk is imported only when opened."""
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
+import custom_gestures as cg
 from gestures import POINTER_PRESETS, SWIPE_PRESETS
 
 POINTER_FIELDS = {
@@ -32,11 +34,18 @@ def changed_settings(active, proposed, locked):
             if key in EDITABLE_KEYS and key not in locked and val != active[key]}
 
 
+RECORD_SECONDS = 3.0
+
+
 def show_settings(active, defaults, locked, ranges, current_camera, find_cameras, save,
-                  should_quit):
-    """Run a modal dialog on the preview loop's thread. Return True on save."""
+                  should_quit, capture=None, custom_gestures=None, save_custom=None):
+    """Run a modal dialog on the preview loop's thread. Return True on save.
+
+    `capture` returns one frame's hand landmarks (or None) so a pose can be
+    recorded here; `save_custom` persists the recorded gesture list.
+    """
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import messagebox, simpledialog, ttk
 
     window = tk.Tk()
     window.title("Eidak | Settings")
@@ -84,6 +93,9 @@ def show_settings(active, defaults, locked, ranges, current_camera, find_cameras
         affected = set(next(iter(choices.values()))) | {key}
         box = chooser(parent, row, key, "Preset", (*choices, "custom"), bool(affected & locked))
         box.bind("<<ComboboxSelected>>", lambda _: apply_preset(key))
+
+    recorded = [dict(g) for g in (custom_gestures or [])]
+    action_labels = {label: key for key, label in cg.ACTIONS.items()}
 
     outer = ttk.Frame(window, padding=18)
     outer.grid(sticky="nsew")
@@ -180,6 +192,7 @@ def show_settings(active, defaults, locked, ranges, current_camera, find_cameras
     def cancel():
         if not committed:
             stop_scan.set()
+            recording["until"] = 0.0
             window.destroy()
 
     def reset():
@@ -243,8 +256,135 @@ def show_settings(active, defaults, locked, ranges, current_camera, find_cameras
         else:
             window.after(150, poll_quit)
 
+    # ---- recorded gestures -------------------------------------------------
+    recordings = ttk.LabelFrame(outer, text="Recorded gestures", padding=12)
+    recordings.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 14))
+    ttk.Label(recordings, text="Name").grid(row=0, column=0, sticky="w")
+    name_var = tk.StringVar(value="")
+    name_entry = ttk.Entry(recordings, textvariable=name_var, width=22)
+    name_entry.grid(row=0, column=1, sticky="w", padx=(8, 14))
+    ttk.Label(recordings, text="Action").grid(row=0, column=2, sticky="w")
+    action_var = tk.StringVar(value=cg.ACTIONS["left_click"])
+    action_box = ttk.Combobox(recordings, textvariable=action_var, width=26,
+                              values=[label for label in action_labels], state="readonly")
+    action_box.grid(row=0, column=3, sticky="w", padx=(8, 0))
+
+    listbox = tk.Listbox(recordings, height=4, width=64, exportselection=False)
+    listbox.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(10, 6))
+    record_status = tk.StringVar(value=(
+        "Hold a pose in front of the camera for 3 seconds, name it, pick an action, "
+        "then press Record.") if capture is not None else
+        "Recording needs the camera; it is unavailable in this run.")
+    ttk.Label(recordings, textvariable=record_status, wraplength=570).grid(
+        row=3, column=0, columnspan=4, sticky="w")
+
+    def refresh_list(select=None):
+        listbox.delete(0, "end")
+        for item in recorded:
+            listbox.insert("end", "%s  ->  %s" % (item["name"],
+                                                 cg.ACTIONS.get(item["action"], item["action"])))
+        if recorded and select is None:
+            select = 0
+        if select is not None and 0 <= select < len(recorded):
+            listbox.selection_set(select)
+        buttons_state()
+
+    def buttons_state():
+        has = bool(listbox.curselection())
+        for button in (rename_button, delete_button):
+            button.state(["!disabled"] if has else ["disabled"])
+
+    def persist():
+        if save_custom is None:
+            return True
+        try:
+            save_custom([dict(item) for item in recorded])
+        except OSError as exc:
+            record_status.set("Could not save the recorded gesture: %s" % exc)
+            return False
+        return True
+
+    recording = {"frames": [], "until": 0.0, "name": "", "action": ""}
+
+    def finish_recording():
+        frames = recording["frames"]
+        template = cg.template_from_frames(frames)
+        record_button.state(["!disabled"])
+        if template is None:
+            record_status.set(
+                "Only %d frames saw a hand. Keep the pose inside the frame for the "
+                "whole 3 seconds and try again." % len(frames))
+            return
+        recorded.append({"name": cg.clean_name(
+            recording["name"], [item["name"] for item in recorded]),
+            "action": recording["action"], "template": template,
+            "threshold": cg.DEFAULT_THRESHOLD})
+        if persist():
+            record_status.set("Recorded from %d frames. It works as soon as you save "
+                              "or close this window." % len(frames))
+        refresh_list(len(recorded) - 1)
+
+    def poll_recording():
+        landmarks = capture() if capture is not None else None
+        if landmarks:
+            recording["frames"].append(landmarks)
+        left = max(0.0, recording["until"] - time.time())
+        record_status.set("Recording... hold still. %.1f s left, %d frames with a hand."
+                          % (left, len(recording["frames"])))
+        if left > 0:
+            window.after(60, poll_recording)
+        else:
+            finish_recording()
+
+    def start_recording():
+        if capture is None:
+            return
+        recording["frames"] = []
+        recording["name"] = name_var.get().strip() or "Gesture %d" % (len(recorded) + 1)
+        recording["action"] = action_labels[action_var.get()]
+        recording["until"] = time.time() + RECORD_SECONDS
+        record_button.state(["disabled"])
+        poll_recording()
+
+    def rename_selected():
+        selection = listbox.curselection()
+        if not selection:
+            return
+        index = selection[0]
+        new_name = simpledialog.askstring("Rename gesture", "New name:",
+                                          initialvalue=recorded[index]["name"],
+                                          parent=window)
+        if not new_name:
+            return
+        recorded[:] = cg.rename(recorded, index, new_name)
+        if persist():
+            record_status.set("Renamed to %s." % recorded[index]["name"])
+        refresh_list(index)
+
+    def delete_selected():
+        selection = listbox.curselection()
+        if not selection:
+            return
+        index = selection[0]
+        gone = recorded[index]["name"]
+        recorded[:] = cg.remove(recorded, index)
+        if persist():
+            record_status.set("Deleted %s." % gone)
+        refresh_list()
+
+    record_button = ttk.Button(recordings, text="Record 3 s", command=start_recording)
+    record_button.grid(row=2, column=0, sticky="w", pady=(8, 6))
+    rename_button = ttk.Button(recordings, text="Rename", command=rename_selected)
+    rename_button.grid(row=2, column=1, sticky="w", padx=(8, 0), pady=(8, 6))
+    delete_button = ttk.Button(recordings, text="Delete", command=delete_selected)
+    delete_button.grid(row=2, column=2, sticky="w", padx=(8, 0), pady=(8, 6))
+    if capture is None:
+        record_button.state(["disabled"])
+    listbox.bind("<<ListboxSelect>>", lambda _: buttons_state())
+    refresh_list()
+
     actions = ttk.Frame(outer)
-    actions.grid(row=4, column=0, columnspan=2, sticky="ew")
+    actions.grid(row=5, column=0, columnspan=2, sticky="ew")
     ttk.Button(actions, text="Reset to defaults", command=reset).pack(side="left")
     save_button = ttk.Button(actions, text="Save and apply", command=submit)
     save_button.pack(side="right")

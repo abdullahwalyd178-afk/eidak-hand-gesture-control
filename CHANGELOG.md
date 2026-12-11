@@ -12,6 +12,18 @@ and this project uses [Semantic Versioning](https://semver.org/).
   Gestures pause while the window is open. Save applies changes immediately, and
   one-run CLI overrides remain separate from saved preferences.
 
+## [Unreleased]
+
+### Added
+- **Record your own gesture.** The settings window (`S` in the preview) has a
+  Recorded gestures box: name a pose, pick an action, press Record 3 s and hold
+  the hand in front of the camera. Templates are matched on hand shape only
+  (wrist-relative and scaled by hand size), so distance and position in the frame
+  do not matter; a matching recorded pose wins over every built-in gesture and
+  never moves the cursor. List, rename and delete them in the same box; they are
+  stored in `custom_gestures.json` beside `config.json` and are not touched by
+  `--reset-config`.
+
 ## [0.3.0] - 2026-12-10
 
 The pointer mapping changed default: it is now absolute (the index tip position
