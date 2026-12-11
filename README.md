@@ -147,6 +147,32 @@ still wins over the preset.
 `Eidak.exe --preset fast` أو اضغط `+`. القيم اللي شغالة بتتطبع أول ما البرنامج يفتح وبتتكتب في
 `eidak.log`، فتقدر تقول لي الرقم وأنا أظبطه.
 
+## Recording your own gesture | سجّل حركتك بنفسك
+
+You are not limited to the built-in poses. Open the settings window with `S` in
+the preview, then use the **Recorded gestures** box:
+
+1. Type a name (for example "Open YouTube").
+2. Pick the action it should run from the list.
+3. Press **Record 3 s** and hold the pose in front of the camera until the
+   counter reaches zero. Keep the hand inside the frame the whole time; at least
+   8 frames with a hand are needed.
+4. **Rename** or **Delete** any recorded gesture with the buttons under the list.
+
+A recorded gesture is matched on the shape of the hand only, so distance from the
+camera, and where in the frame you hold it, do not matter. While a recorded pose
+matches it wins over every built-in gesture and never moves the cursor, so it
+cannot fight with pointing. Recording is saved immediately to
+`custom_gestures.json` next to `config.json`, and survives a `--reset-config`.
+
+Actions you can assign: left click, right click, double click, scroll up, scroll
+down, play/pause, seek forward/back, volume up/down, fullscreen, mute, and pause
+Eidak. All of them work in both mouse and video mode.
+
+اختصار بالعربي: اضغط `S` في نافذة البرنامج، اكتب اسم للحركة، اختار الأمر بتاعها،
+واضغط **Record 3 s** وثبّت إيدك قصاد الكاميرا 3 ثواني. تقدر تعيد التسمية أو تحذف
+أي حركة من نفس النافذة، وكل حاجة بتتحفظ في ملف `custom_gestures.json`.
+
 ## Swipes and gesture feedback | السوايب وتفاعل الإيماءات
 
 Video-mode swipes were the hardest thing to get right, so the thresholds are
