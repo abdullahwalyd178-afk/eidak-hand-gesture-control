@@ -192,6 +192,7 @@ def show_settings(active, defaults, locked, ranges, current_camera, find_cameras
     def cancel():
         if not committed:
             stop_scan.set()
+            recording["closed"] = True
             recording["until"] = 0.0
             window.destroy()
 
@@ -208,6 +209,7 @@ def show_settings(active, defaults, locked, ranges, current_camera, find_cameras
 
     def submit():
         nonlocal saved, committed
+        recording["closed"] = True
         if found is not None or committed:
             return
         proposed = dict(pending)
@@ -304,7 +306,7 @@ def show_settings(active, defaults, locked, ranges, current_camera, find_cameras
             return False
         return True
 
-    recording = {"frames": [], "until": 0.0, "name": "", "action": ""}
+    recording = {"frames": [], "until": 0.0, "name": "", "action": "", "closed": False}
 
     def finish_recording():
         frames = recording["frames"]
@@ -325,6 +327,8 @@ def show_settings(active, defaults, locked, ranges, current_camera, find_cameras
         refresh_list(len(recorded) - 1)
 
     def poll_recording():
+        if recording["closed"]:
+            return
         landmarks = capture() if capture is not None else None
         if landmarks:
             recording["frames"].append(landmarks)
